@@ -477,7 +477,7 @@ export class PineTS {
         options: { pageSize?: number; live?: boolean; interval?: number; sourceMode?: SourceMode } = {},
     ): { on: (event: 'data' | 'error' | 'warning' | 'alert', callback: Function) => void; stop: () => void } {
         const { live = true, interval = 1000 } = options;
-        const pageSize = options.pageSize || this.data.length; // Default pageSize to full data if not provided
+        const pageSize = options.pageSize || this.data.length || Infinity; // Default pageSize to full data if not provided
 
         const ind = Indicator.from(pineTSCode as any);
         this._currentIndicator = ind;
@@ -486,6 +486,33 @@ export class PineTS {
 
         const listeners: { [key: string]: Function[] } = { data: [], error: [], warning: [], alert: [] };
         let stopped = false;
+        const stopController = new AbortController();
+        let sleepTimer: ReturnType<typeof setTimeout> | null = null;
+        let sleepResolve: (() => void) | null = null;
+
+        const cancelSleep = () => {
+            if (sleepTimer !== null) {
+                clearTimeout(sleepTimer);
+                sleepTimer = null;
+            }
+            if (sleepResolve !== null) {
+                const resolve = sleepResolve;
+                sleepResolve = null;
+                resolve();
+            }
+        };
+
+        const sleep = (ms: number): Promise<void> => {
+            if (stopped) return Promise.resolve();
+            return new Promise<void>((resolve) => {
+                sleepResolve = () => {
+                    sleepTimer = null;
+                    sleepResolve = null;
+                    resolve();
+                };
+                sleepTimer = setTimeout(sleepResolve, Math.max(0, ms));
+            });
+        };
 
         const emit = (event: string, ...args: any[]) => {
             if (listeners[event]) {
@@ -499,7 +526,10 @@ export class PineTS {
         };
 
         const stop = () => {
+            if (stopped) return;
             stopped = true;
+            stopController.abort();
+            cancelSleep();
         };
 
         // Start execution
@@ -517,7 +547,14 @@ export class PineTS {
 
                 // Pass undefined for periods to include all data
                 // We use the generator version directly to control enableLiveStream
-                const iterator = this._runPaginated(ind, undefined, pageSize, enableLiveStream, options.sourceMode ?? 'nativePine');
+                const iterator = this._runPaginated(
+                    ind,
+                    undefined,
+                    pageSize,
+                    enableLiveStream,
+                    options.sourceMode ?? 'nativePine',
+                    stopController.signal,
+                );
 
                 for await (const ctx of iterator) {
                     if (stopped) break;
@@ -527,11 +564,13 @@ export class PineTS {
                         // This block is only reached if enableLiveStream is true and provider yields no data
 
                         // Wait and retry
-                        await new Promise((resolve) => setTimeout(resolve, interval));
+                        await sleep(interval);
+                        if (stopped) break;
                         continue;
                     }
 
                     emit('data', ctx);
+                    if (stopped) break;
 
                     // Emit any NEW runtime warnings accumulated since last tick
                     if (ctx.warnings && ctx.warnings.length > 0) {
@@ -561,7 +600,8 @@ export class PineTS {
                         // Always throttle when on the last bar (caught up to current data).
                         // For mid-stream historical pages, skip the delay so initial load is fast.
                         if (!isHistorical || isLastBar) {
-                            await new Promise((resolve) => setTimeout(resolve, interval));
+                            await sleep(interval);
+                            if (stopped) break;
                         }
                     }
                 }
@@ -686,8 +726,10 @@ export class PineTS {
         pageSize: number,
         enableLiveStream: boolean = false,
         sourceMode: SourceMode = 'nativePine',
+        stopSignal?: AbortSignal,
     ): AsyncGenerator<Context> {
         await this.ready();
+        if (stopSignal?.aborted) return;
         this._beginRunBudget();
         if (!periods) periods = this.data.length;
 
@@ -708,7 +750,7 @@ export class PineTS {
         let varSnapshot: any = null; // Snapshot of var state before last bar processing
 
         // Unified loop handles both historical and live data
-        while (true) {
+        while (!stopSignal?.aborted) {
             const availableData = this.data.length;
             const unprocessedCount = availableData - processedUpToIdx;
 
@@ -748,7 +790,7 @@ export class PineTS {
             // #2: Caught up to current data (processedUpToIdx === this.data.length)
 
             // If not live streaming, we're done
-            if (!enableLiveStream || Array.isArray(this.source)) {
+            if (!enableLiveStream || Array.isArray(this.source) || stopSignal?.aborted) {
                 break;
             }
 
@@ -756,6 +798,7 @@ export class PineTS {
             // Throttle: minimum 1 second between API fetches to prevent hammering
             const fetchStart = Date.now();
             const { newCandles, updatedLastCandle } = await this._updateMarketData();
+            if (stopSignal?.aborted) break;
             const fetchDuration = Date.now() - fetchStart;
 
             if (newCandles === 0 && !updatedLastCandle) {
@@ -767,7 +810,27 @@ export class PineTS {
             // If only the last candle was updated (no new bars), throttle to avoid
             // rapid-fire fetching when the market is closed or candle is still forming
             if (newCandles === 0 && updatedLastCandle && fetchDuration < 1000) {
-                await new Promise((resolve) => setTimeout(resolve, 1000 - fetchDuration));
+                const delay = 1000 - fetchDuration;
+                await new Promise<void>((resolve) => {
+                    if (stopSignal?.aborted) {
+                        resolve();
+                        return;
+                    }
+                    let timer: ReturnType<typeof setTimeout> | null = null;
+                    const onAbort = () => {
+                        if (timer !== null) {
+                            clearTimeout(timer);
+                            timer = null;
+                        }
+                        resolve();
+                    };
+                    timer = setTimeout(() => {
+                        stopSignal?.removeEventListener('abort', onAbort);
+                        resolve();
+                    }, delay);
+                    stopSignal?.addEventListener('abort', onAbort, { once: true });
+                });
+                if (stopSignal?.aborted) break;
             }
 
             // #4: Data changed — bump version so secondary contexts know to refresh
@@ -779,6 +842,15 @@ export class PineTS {
             // and any `if barstate.islast` drawing logic never executes.
             context.length = this.data.length;
 
+            if (context.data.openTime.data.length === 0) {
+                // Initial market data was empty; nothing has been executed yet, so
+                // process the newly arrived bars from index 0 without rolling back.
+                processedUpToIdx = Math.max(0, this.data.length - newCandles);
+                (context as any)._liveFromIdx ??= processedUpToIdx;
+                this._extendRealtime(context, processedUpToIdx, newCandles);
+                continue;
+            }
+
             // Restore variable state to the snapshot (before last bar was processed).
             // This is more reliable than _removeLastResult's pop-based approach for
             // var variables, which can drift when re-executing modifies values in-place.
@@ -786,30 +858,9 @@ export class PineTS {
             // so we skip _removeLastResult (which would double-pop).
             this._restoreVarState(context, varSnapshot);
 
-            // Still need to remove last result and market data series entries
-            // (these are not covered by _restoreVarState)
-            if (Array.isArray(context.result)) {
-                context.result.pop();
-            } else if (typeof context.result === 'object' && context.result !== null) {
-                for (let key in context.result) {
-                    if (Array.isArray(context.result[key])) {
-                        context.result[key].pop();
-                    }
-                }
-            }
-            // Pop market data series (close, open, high, low, volume, etc.)
-            context.data.close.data.pop();
-            context.data.open.data.pop();
-            context.data.high.data.pop();
-            context.data.low.data.pop();
-            context.data.volume.data.pop();
-            context.data.hl2.data.pop();
-            context.data.hlc3.data.pop();
-            context.data.ohlc4.data.pop();
-            context.data.hlcc4.data.pop();
-            context.data.openTime.data.pop();
-            if (context.data.closeTime) context.data.closeTime.data.pop();
-            context.data.bar_index.data.pop();
+            // Remove the last result, market data series, and plot entries for the forming bar
+            // (these are not covered by _restoreVarState).
+            this._popLastBar(context);
 
             // Step back one position to reprocess last candle
             processedUpToIdx = this.data.length - (newCandles + 1);
@@ -916,11 +967,24 @@ export class PineTS {
         }
 
         const provider = this.source as IProvider;
-        const lastCandleIdx = this.data.length - 1;
-        const lastCandle = this.data[lastCandleIdx];
-        const lastCandleOpenTime = lastCandle.openTime;
 
         try {
+            if (this.data.length === 0) {
+                // Seed empty market data cleanly without indexing this.data[-1]
+                const newData = await this.loadMarketData(provider, this.tickerId!, this.timeframe!, this.limit, this.sDate, eDate);
+                if (!newData || newData.length === 0) {
+                    return { newCandles: 0, updatedLastCandle: false };
+                }
+                for (let i = 0; i < newData.length; i++) {
+                    this._appendCandle(newData[i]);
+                }
+                return { newCandles: newData.length, updatedLastCandle: false };
+            }
+
+            const lastCandleIdx = this.data.length - 1;
+            const lastCandle = this.data[lastCandleIdx];
+            const lastCandleOpenTime = lastCandle.openTime;
+
             // Fetch new data starting from the last candle's open time
             const newData = await this.loadMarketData(provider, this.tickerId!, this.timeframe!, undefined, lastCandleOpenTime, eDate);
 
@@ -1062,12 +1126,45 @@ export class PineTS {
         return true;
     }
 
+    private static readonly _DRAWING_PLOT_KEYS = new Set([
+        '__boxes__',
+        '__boxes_overlay__',
+        '__labels__',
+        '__labels_overlay__',
+        '__lines__',
+        '__lines_overlay__',
+        '__linefills__',
+        '__linefills_overlay__',
+        '__polylines__',
+        '__tables__',
+    ]);
+
     /**
-     * Pop the last bar's entry from the result and from the market-data
-     * series on context.data.
+     * Roll back plot entries emitted at or after `fromOpenTime` so live re-execution
+     * of the forming bar does not accumulate duplicate plot points.
+     * Drawing plots (`__boxes__`, etc.) are skipped because `rollbackDrawings()` + `syncToPlot()` own them.
+     * @private
+     */
+    private _rollbackPlotsFromTime(context: Context, fromOpenTime: number | undefined): void {
+        if (!context.plots || fromOpenTime === undefined) return;
+        for (const key of Object.keys(context.plots)) {
+            const plot = context.plots[key];
+            if (!plot || !Array.isArray(plot.data)) continue;
+            if (PineTS._DRAWING_PLOT_KEYS.has(key) && !plot._plotKey) continue;
+            while (plot.data.length > 0) {
+                const last = plot.data[plot.data.length - 1];
+                if (!last || typeof last.time !== 'number' || last.time < fromOpenTime) break;
+                plot.data.pop();
+            }
+        }
+    }
+
+    /**
+     * Pop the last bar's entry from the result, market-data series, and plots on context.
      * @private
      */
     private _popLastBar(context: Context): void {
+        const rolledBackOpenTime = context.data.openTime?.data?.[context.data.openTime.data.length - 1];
         if (Array.isArray(context.result)) {
             context.result.pop();
         } else if (typeof context.result === 'object' && context.result !== null) {
@@ -1093,6 +1190,8 @@ export class PineTS {
             context.data.closeTime.data.pop();
         }
         context.data.bar_index.data.pop();
+
+        this._rollbackPlotsFromTime(context, rolledBackOpenTime);
     }
 
     /**
