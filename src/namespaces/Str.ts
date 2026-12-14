@@ -96,11 +96,17 @@ export class Str {
         // Without a format, floats print at most 10 decimals and no exponent below 1e21.
         if (!formatStr) return this.finished(formatFloat(value), 'str.tostring');
 
-        // format.mintick: the symbol's tick decimals, rounded half up.
+        // format.mintick: snap to syminfo.mintick and format with its exact decimal precision.
+        // Using -Math.floor(Math.log10(0.25)) gave 1 decimal instead of 2 (7072.75 -> "7072.8").
         if (formatStr === 'mintick') {
             const mintick = this.context.pine?.syminfo?.mintick || 0.01;
-            const decimals = Math.max(0, -Math.floor(Math.log10(mintick)));
-            return this.finished(formatNumberPattern(value, decimals ? '0.' + '0'.repeat(decimals) : '0', 'halfUp'), 'str.tostring');
+            const [coef, expPart] = String(mintick).toLowerCase().split('e');
+            const dot = coef.indexOf('.');
+            const frac = dot >= 0 ? coef.length - dot - 1 : 0;
+            const exp = expPart ? parseInt(expPart, 10) : 0;
+            const decimals = Math.max(0, frac - exp);
+            const snapped = Number.isFinite(value) && mintick > 0 ? Math.round(value / mintick) * mintick : value;
+            return this.finished(formatNumberPattern(snapped, decimals ? '0.' + '0'.repeat(decimals) : '0', 'halfUp'), 'str.tostring');
         }
 
         // format.percent appends "%" to the value with 2 decimals (no ×100).
