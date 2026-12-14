@@ -101,6 +101,8 @@ export class PineTS {
 
     private _maxLoops: number = 500000;
     private _maxFunctionCalls: number = 500000;
+    private _maxProviderRawBars: number = 100_000;
+    private _maxProviderCalls: number = 200;
     private _inheritedExecutionBudget?: ExecutionBudget;
     private _providerLoadBudget: ExecutionBudget;
     private _hasBegunRun = false;
@@ -129,6 +131,28 @@ export class PineTS {
         if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setFunctionCallLimit(maxCalls);
     }
 
+    /**
+     * Set the maximum total raw bars fetched across provider calls (including
+     * secondary `request.security` contexts) for this run.
+     * @param maxRawBars Total provider raw-bar limit (default: 100000)
+     */
+    public setMaxProviderRawBars(maxRawBars: number) {
+        if (!Number.isSafeInteger(maxRawBars) || maxRawBars < 1) throw new RangeError('maxRawBars must be a positive safe integer');
+        this._maxProviderRawBars = maxRawBars;
+        if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setProviderRawBarsLimit(maxRawBars);
+    }
+
+    /**
+     * Set the maximum total provider calls allowed across this run/stream,
+     * including live-stream ticks and secondary `request.security` contexts.
+     * @param maxCalls Total provider-call limit (default: 200)
+     */
+    public setMaxProviderCalls(maxCalls: number) {
+        if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive safe integer');
+        this._maxProviderCalls = maxCalls;
+        if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setProviderCallsLimit(maxCalls);
+    }
+
     /** Set an optional deadline for this run and its secondary contexts. */
     public setExecutionTimeout(timeoutMs: number): void {
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new RangeError('timeoutMs must be a positive safe integer');
@@ -152,6 +176,8 @@ export class PineTS {
         // local candles but get fresh run-wide counters, as before hardening.
         this._providerLoadBudget = new ExecutionBudget(this._maxLoops, {
             maxFunctionCalls: this._maxFunctionCalls,
+            maxProviderRawBars: this._maxProviderRawBars,
+            maxProviderCalls: this._maxProviderCalls,
             deadline: this._executionTimeoutMs === undefined ? undefined : Date.now() + this._executionTimeoutMs,
             signal: this._abortSignal,
         });

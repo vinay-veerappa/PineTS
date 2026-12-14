@@ -8,9 +8,9 @@ export class ExecutionBudget {
     public maxFunctionCalls: number;
     public readonly maxWorkUnits: number;
     public readonly maxMemoryBytes: number;
-    public readonly maxProviderCalls: number;
+    public maxProviderCalls: number;
     public readonly maxProviderPages: number;
-    public readonly maxProviderRawBars: number;
+    public maxProviderRawBars: number;
     public readonly maxProviderResponseBytes: number;
 
     public loopIterations = 0;
@@ -173,6 +173,20 @@ export class ExecutionBudget {
             throw new RangeError('maxFunctionCalls must be a positive safe integer above current usage');
         }
         this.maxFunctionCalls = maxFunctionCalls;
+    }
+
+    public setProviderRawBarsLimit(maxProviderRawBars: number): void {
+        if (!Number.isSafeInteger(maxProviderRawBars) || maxProviderRawBars < 1 || maxProviderRawBars < this.providerRawBars + this.reservedProviderRawBars) {
+            throw new RangeError('maxProviderRawBars must be a positive safe integer above current usage');
+        }
+        this.maxProviderRawBars = maxProviderRawBars;
+    }
+
+    public setProviderCallsLimit(maxProviderCalls: number): void {
+        if (!Number.isSafeInteger(maxProviderCalls) || maxProviderCalls < 1 || maxProviderCalls < this.providerCalls) {
+            throw new RangeError('maxProviderCalls must be a positive safe integer above current usage');
+        }
+        this.maxProviderCalls = maxProviderCalls;
     }
 
     public setDeadline(deadline: number): void {
