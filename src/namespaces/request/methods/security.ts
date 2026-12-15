@@ -294,11 +294,13 @@ export function security(context: any) {
         // Adaptive historical warmup buffer: HTF (>= 1h / D / W / M) keeps at least
         // 30 days (or 2 bars of the requested TF) for long TA warmups, while finer
         // intraday/seconds TFs scale proportionally (~500 bars, floored at 4 days to
-        // span holiday weekends) instead of pulling 45k-86k extra bars per call site.
+        // span holiday weekends) and capped at 20,000 bars so sub-minute requests
+        // (e.g. 1S / 5S / 15S) cannot trigger 35-page multi-MB fetches.
         const DAY_MS = 1000 * 60 * 60 * 24;
+        const MAX_SUBHOUR_WARMUP_BARS = 20_000;
         const buffer = reqSeconds >= 3600
             ? Math.max(DAY_MS * 30, 2 * reqSeconds * 1000)
-            : Math.min(DAY_MS * 30, Math.max(DAY_MS * 4, 500 * reqSeconds * 1000));
+            : Math.min(DAY_MS * 30, MAX_SUBHOUR_WARMUP_BARS * reqSeconds * 1000, Math.max(DAY_MS * 4, 500 * reqSeconds * 1000));
 
         // Determine start date for secondary context.
         // Use context.sDate if available, otherwise derive from the earliest bar's

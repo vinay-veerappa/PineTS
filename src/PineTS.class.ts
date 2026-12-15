@@ -1660,8 +1660,18 @@ export class PineTS {
      */
     private async _executeIterations(context: Context, transpiledFn: Function, startIdx: number, endIdx: number): Promise<void> {
         const contextVarNames = ['const', 'var', 'let', 'params'];
+        let lastYieldMs = Date.now();
 
         for (let i = startIdx; i < endIdx; i++) {
+            // Yield to the macrotask queue periodically on long CPU-bound drains (>32 ms)
+            // so worker `stop`/`update`/abort messages can interleave instead of freezing.
+            if (i > startIdx && (i & 511) === 0 && typeof setTimeout === 'function') {
+                const now = Date.now();
+                if (now - lastYieldMs >= 32) {
+                    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                    lastYieldMs = Date.now();
+                }
+            }
             context.executionBudget.chargeBar();
             context.idx = i;
             context._execTick = (context._execTick || 0) + 1;
