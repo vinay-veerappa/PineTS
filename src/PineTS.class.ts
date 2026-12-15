@@ -576,6 +576,7 @@ export class PineTS {
         this._abortSignal = stopController.signal;
         let sleepTimer: ReturnType<typeof setTimeout> | null = null;
         let sleepResolve: (() => void) | null = null;
+        let wakePending = false;
 
         const cancelSleep = () => {
             if (sleepTimer !== null) {
@@ -589,8 +590,21 @@ export class PineTS {
             }
         };
 
+        const wake = () => {
+            if (stopped) return;
+            if (sleepResolve !== null) {
+                cancelSleep();
+            } else {
+                wakePending = true;
+            }
+        };
+
         const sleep = (ms: number): Promise<void> => {
             if (stopped) return Promise.resolve();
+            if (wakePending) {
+                wakePending = false;
+                return Promise.resolve();
+            }
             return new Promise<void>((resolve) => {
                 sleepResolve = () => {
                     sleepTimer = null;
@@ -701,7 +715,7 @@ export class PineTS {
             }
         })();
 
-        return { on, stop, wake: cancelSleep };
+        return { on, stop, wake };
     }
 
     /**
@@ -957,8 +971,9 @@ export class PineTS {
             this._restoreVarState(context, varSnapshot);
             // Ephemeral allocations from the discarded forming-bar execution (temp arrays,
             // strings, LTF slices) are unreachable once rolled back — restore memory counter
-            // to the pre-forming-bar baseline while preserving persistent cross-bar growth.
-            if (newCandles === 0 && varSnapshot) {
+            // to the pre-forming-bar baseline on every rollback (including bar closes) so
+            // the discarded forming bar is never double-charged against maxMemoryBytes.
+            if (varSnapshot) {
                 context.executionBudget.restoreMemoryBaseline(tickMemoryBaseline);
             }
 
@@ -1196,6 +1211,9 @@ export class PineTS {
         const snapshot = (context as any)._varSnapshot;
         if (snapshot) {
             this._restoreVarState(context, snapshot);
+            if (typeof (context as any)._tickMemoryBaseline === 'number') {
+                context.executionBudget.restoreMemoryBaseline((context as any)._tickMemoryBaseline);
+            }
             // _restoreVarState handles var/let/const/params Series but does NOT
             // cover result arrays or the market data series on context.data.
             this._popLastBar(context);
@@ -1221,10 +1239,14 @@ export class PineTS {
             // Multiple bars to re-execute: snapshot before the last one.
             await this._executeIterations(context, this._transpiledCode as Function, processFrom, endIdx - 1);
             (context as any)._varSnapshot = this._snapshotVarState(context);
+            (context as any)._tickMemoryBaseline = context.executionBudget.chargedMemoryBytes;
             await this._executeIterations(context, this._transpiledCode as Function, endIdx - 1, endIdx);
         } else {
             // Only 1 bar to re-execute (same-bar tick update).
             // The existing snapshot remains valid as "before this bar" — no refresh needed.
+            if (typeof (context as any)._tickMemoryBaseline !== 'number') {
+                (context as any)._tickMemoryBaseline = context.executionBudget.chargedMemoryBytes;
+            }
             await this._executeIterations(context, this._transpiledCode as Function, processFrom, endIdx);
         }
 
@@ -1308,15 +1330,18 @@ export class PineTS {
 
         // Fix: Rollback context variables (let, var, const, params)
         const contextVarNames = ['const', 'var', 'let', 'params'];
+        const historyNeeded: Set<string> | undefined = (context as any)._historyNeeded;
         const rollbackVariables = (container: any) => {
             for (let ctxVarName of contextVarNames) {
                 if (!container[ctxVarName]) continue;
+                const checkHistory = historyNeeded && ctxVarName !== 'params';
                 for (let key in container[ctxVarName]) {
+                    if (checkHistory && !historyNeeded.has(`${ctxVarName}.${key}`)) continue;
                     const item = container[ctxVarName][key];
                     if (item instanceof Series) {
-                        item.data.pop();
+                        if (item.data.length > 1) item.data.pop();
                     } else if (Array.isArray(item)) {
-                        item.pop();
+                        if (item.length > 1) item.pop();
                     }
                 }
             }
@@ -1660,12 +1685,14 @@ export class PineTS {
      */
     private async _executeIterations(context: Context, transpiledFn: Function, startIdx: number, endIdx: number): Promise<void> {
         const contextVarNames = ['const', 'var', 'let', 'params'];
+        const historyNeeded: Set<string> | undefined = (transpiledFn as any)?._historyNeeded;
+        if (historyNeeded) (context as any)._historyNeeded = historyNeeded;
         let lastYieldMs = Date.now();
 
         for (let i = startIdx; i < endIdx; i++) {
             // Yield to the macrotask queue periodically on long CPU-bound drains (>32 ms)
             // so worker `stop`/`update`/abort messages can interleave instead of freezing.
-            if (i > startIdx && (i & 511) === 0 && typeof setTimeout === 'function') {
+            if (i > startIdx && (i & 63) === 0 && typeof setTimeout === 'function') {
                 const now = Date.now();
                 if (now - lastYieldMs >= 32) {
                     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -1780,7 +1807,9 @@ export class PineTS {
                 for (let ctxVarName of contextVarNames) {
                     const bag = container[ctxVarName];
                     if (!bag) continue;
+                    const checkHistory = historyNeeded && ctxVarName !== 'params';
                     for (let key in bag) {
+                        if (checkHistory && !historyNeeded.has(`${ctxVarName}.${key}`)) continue;
                         const item = bag[key];
 
                         if (item instanceof Series) {

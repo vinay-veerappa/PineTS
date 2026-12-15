@@ -45,6 +45,12 @@ export function chargeCollectionAllocation(context: any, count: number, method: 
     context?.executionBudget?.chargeMemory(count * bytesPerElement, method);
 }
 
+/** Credit released collection entries back to the live execution budget. */
+export function creditCollectionRelease(context: any, count: number, bytesPerElement = COLLECTION_SLOT_BYTES): void {
+    if (!Number.isFinite(count) || count <= 0) return;
+    context?.executionBudget?.creditMemory(count * bytesPerElement);
+}
+
 export function chargeCollectionWork(context: any, units: number, method: string): void {
     context?.executionBudget?.chargeWork(units, method);
 }

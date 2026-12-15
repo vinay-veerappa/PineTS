@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { assertCollectionSize, chargeCollectionAllocation, preflightCollectionGrowth } from '../collectionCapacity';
+import { assertCollectionSize, chargeCollectionAllocation, creditCollectionRelease, preflightCollectionGrowth } from '../collectionCapacity';
 import { backingArray, isSliceView, registerSliceAlias } from './sliceView';
 
 const guardedTargets = new WeakMap<any[], any[]>();
@@ -41,6 +41,13 @@ export function arrayStore(id: any): any[] {
  */
 export function chargeArrayGrowth(store: any[], added: number, context: any): void {
     if (added > 0 && !guardedTargets.has(store)) chargeCollectionAllocation(context, added, 'array.grow');
+}
+
+/** Credit removed elements when shrinking a non-slice backing array. */
+export function creditArrayShrink(store: any[], removed: number, context: any): void {
+    if (removed > 0 && !guardedTargets.has(store) && !isSliceView(store)) {
+        creditCollectionRelease(context, removed);
+    }
 }
 
 function rawArray(array: any[]): any[] {

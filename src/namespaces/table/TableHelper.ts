@@ -144,7 +144,7 @@ export class TableHelper {
     // creates a table on every bar.
     private _takePosition(tbl: TableObject): void {
         for (const other of this._tables) {
-            if (other !== tbl && !other._deleted && other.position === tbl.position) other._deleted = true;
+            if (other !== tbl && !other._deleted && other.position === tbl.position) other.delete();
         }
     }
 
@@ -222,7 +222,7 @@ export class TableHelper {
 
     @silentInSecondary
     delete(id: TableObject): void {
-        if (id) id._deleted = true;
+        if (id) id.delete();
     }
 
     // ── table.clear ────────────────────────────────────────────

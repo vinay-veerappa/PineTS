@@ -2,12 +2,14 @@
 
 import { PineArrayObject } from '../PineArrayObject';
 import { emptyArray } from '../utils';
-import { arrayStore } from '../capacity';
+import { arrayStore, creditArrayShrink } from '../capacity';
 
 export function pop(context: any) {
     return (id: PineArrayObject): any => {
         const plain = arrayStore(id);
         if (plain.length === 0) emptyArray('pop');
-        return plain.pop();
+        const removed = plain.pop();
+        creditArrayShrink(plain, 1, context);
+        return removed;
     };
 }

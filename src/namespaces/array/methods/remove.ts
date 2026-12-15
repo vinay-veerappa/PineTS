@@ -2,7 +2,7 @@
 
 import { PineArrayObject } from '../PineArrayObject';
 import { PineRuntimeError } from '../../../errors/PineRuntimeError';
-import { arrayStore } from '../capacity';
+import { arrayStore, creditArrayShrink } from '../capacity';
 
 export function remove(context: any) {
     return (id: PineArrayObject, index: number): any => {
@@ -16,6 +16,8 @@ export function remove(context: any) {
                 'array.remove'
             );
         }
-        return plain.splice(resolved, 1)[0];
+        const removed = plain.splice(resolved, 1)[0];
+        creditArrayShrink(plain, 1, context);
+        return removed;
     };
 }

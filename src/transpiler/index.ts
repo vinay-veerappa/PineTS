@@ -55,6 +55,7 @@ import { wrapInContextFunction } from './transformers/WrapperTransformer';
 import { transformNestedArrowFunctions, renameParamsShadowingFunctions, preProcessContextBoundVars, preProcessUdtRegistry, runAnalysisPass } from './analysis/AnalysisPass';
 import { runTypeInferencePass } from './analysis/TypeInferencePass';
 import { markLazyOperands } from './analysis/LazyOperandPass';
+import { collectHistoryNeededVars } from './analysis/HistoryNeededPass';
 import {
     runTransformationPass,
     transformEqualityChecks,
@@ -309,16 +310,19 @@ export function transpile(
     // e.g. correctness comparisons).
     const slicingDisabled = (typeof process !== 'undefined') && process?.env?.PINETS_DISABLE_LTF_SLICING === '1';
     const slices = slicingDisabled ? {} : buildLtfSlices(ast, compileFinal);
+    const historyNeeded = pineVersion !== null ? collectHistoryNeededVars(ast) : undefined;
 
     const mainFn = compileFinal(transformedCode);
     (mainFn as any)._pineVersion = pineVersion;
     (mainFn as any)._sourceMode = pineVersion === null ? 'trustedJavaScript' : 'nativePine';
+    if (historyNeeded) (mainFn as any)._historyNeeded = historyNeeded;
     const strategyAlertMessage = pineVersion !== null && typeof source === 'string' ? extractStrategyAlertMessage(source) : null;
     if (strategyAlertMessage !== null) (mainFn as any)._strategyAlertMessage = strategyAlertMessage;
     if (slices && Object.keys(slices).length > 0) {
         for (const slice of Object.values(slices)) {
             (slice as any)._pineVersion = pineVersion;
             (slice as any)._sourceMode = (mainFn as any)._sourceMode;
+            if (historyNeeded) (slice as any)._historyNeeded = historyNeeded;
         }
         (mainFn as any)._ltfSlices = slices;
     }
