@@ -1032,7 +1032,8 @@ export class PineTS {
                         candle.high !== lastCandle.high ||
                         candle.low !== lastCandle.low ||
                         candle.close !== lastCandle.close ||
-                        (candle.volume ?? 0) !== (lastCandle.volume ?? 0);
+                        (candle.volume ?? 0) !== (lastCandle.volume ?? 0) ||
+                        (candle.closeTime ?? undefined) !== (lastCandle.closeTime ?? undefined);
                     if (changed) {
                         // Update the existing last candle only when OHLCV actually moved
                         this._replaceCandle(lastCandleIdx, candle);
