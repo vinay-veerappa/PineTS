@@ -1027,9 +1027,17 @@ export class PineTS {
 
                 // Check if this candle is an update to our last candle
                 if (candle.openTime === lastCandleOpenTime) {
-                    // Update the existing last candle
-                    this._replaceCandle(lastCandleIdx, candle);
-                    updatedLastCandle = true;
+                    const changed =
+                        candle.open !== lastCandle.open ||
+                        candle.high !== lastCandle.high ||
+                        candle.low !== lastCandle.low ||
+                        candle.close !== lastCandle.close ||
+                        (candle.volume ?? 0) !== (lastCandle.volume ?? 0);
+                    if (changed) {
+                        // Update the existing last candle only when OHLCV actually moved
+                        this._replaceCandle(lastCandleIdx, candle);
+                        updatedLastCandle = true;
+                    }
                 } else if (candle.openTime > lastCandleOpenTime) {
                     // This is a new candle, append it
                     this._appendCandle(candle);
