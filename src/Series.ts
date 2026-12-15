@@ -55,4 +55,21 @@ export class Series {
         // Ideally, scalar should be treated as a series where get(0) returns the value, and get(>0) might be undefined or NaN?
         // But for now, let's wrap in array.
     }
+
+    /**
+     * Zero-allocation equivalent of `Series.from(source).get(0)`: resolves a
+     * Series, array, dual-use helper (`__value`), or scalar primitive directly
+     * without allocating a throwaway `[source]` array and `Series` wrapper.
+     */
+    static valueOf(source: any): any {
+        if (source instanceof Series) return source.get(0);
+        if (source == null || typeof source !== 'object') return source;
+        if (Array.isArray(source)) return source.length > 0 ? source[source.length - 1] : NaN;
+        if ('__value' in source) {
+            const inner = source.__value;
+            if (inner instanceof Series) return inner.get(0);
+            if (inner === null || typeof inner !== 'object') return inner;
+        }
+        return source;
+    }
 }

@@ -6,8 +6,9 @@ import { PineRuntimeError } from '../errors/PineRuntimeError';
 export class ExecutionBudget {
     public maxLoopIterations: number;
     public maxFunctionCalls: number;
+    public maxBars: number;
     public readonly maxWorkUnits: number;
-    public readonly maxMemoryBytes: number;
+    public maxMemoryBytes: number;
     public maxProviderCalls: number;
     public readonly maxProviderPages: number;
     public maxProviderRawBars: number;
@@ -35,6 +36,7 @@ export class ExecutionBudget {
         options: {
             deadline?: number;
             signal?: AbortSignal;
+            maxBars?: number;
             maxWorkUnits?: number;
             maxMemoryBytes?: number;
             maxFunctionCalls?: number;
@@ -49,13 +51,15 @@ export class ExecutionBudget {
         }
         this.maxLoopIterations = maxLoopIterations;
         this.maxFunctionCalls = options.maxFunctionCalls ?? 500_000;
+        this.maxBars = options.maxBars ?? 100_000;
         this.maxWorkUnits = options.maxWorkUnits ?? 50_000_000;
         this.maxMemoryBytes = options.maxMemoryBytes ?? 64 * 1024 * 1024;
         this.maxProviderCalls = options.maxProviderCalls ?? 200;
         this.maxProviderPages = options.maxProviderPages ?? 200;
         this.maxProviderRawBars = options.maxProviderRawBars ?? 100_000;
         this.maxProviderResponseBytes = options.maxProviderResponseBytes ?? 64 * 1024 * 1024;
-        if (!Number.isSafeInteger(this.maxWorkUnits) || this.maxWorkUnits < 1 ||
+        if (!Number.isSafeInteger(this.maxBars) || this.maxBars < 1 ||
+            !Number.isSafeInteger(this.maxWorkUnits) || this.maxWorkUnits < 1 ||
             !Number.isSafeInteger(this.maxFunctionCalls) || this.maxFunctionCalls < 1 ||
             !Number.isSafeInteger(this.maxMemoryBytes) || this.maxMemoryBytes < 1 ||
             !Number.isSafeInteger(this.maxProviderCalls) || this.maxProviderCalls < 1 ||
@@ -82,7 +86,7 @@ export class ExecutionBudget {
 
     public chargeBar(): void {
         this.checkInterruption();
-        if (this.bars >= 100000) this.exhausted('bars');
+        if (this.bars >= this.maxBars) this.exhausted('bars');
         this.bars++;
     }
 
@@ -105,11 +109,44 @@ export class ExecutionBudget {
         this.workUnits += units;
     }
 
-    /** Charge output and temporary bytes before allocation. Charges are cumulative per run. */
+    /** Charge output and temporary bytes before allocation. */
     public chargeMemory(bytes: number, method?: string): void {
         this.checkInterruption();
         this.chargeAmount(bytes, this.chargedMemoryBytes, this.maxMemoryBytes, 'memory bytes', method);
         this.chargedMemoryBytes += bytes;
+    }
+
+    /** Credit freed collection/buffer bytes (e.g. array.clear/pop/shift/remove, table.delete, buffer replace). */
+    public creditMemory(bytes: number): void {
+        if (!Number.isFinite(bytes) || bytes <= 0) return;
+        this.chargedMemoryBytes = Math.max(0, this.chargedMemoryBytes - Math.trunc(bytes));
+    }
+
+    /** Restore memory counter to a pre-bar baseline after rolling back a live forming bar. */
+    public restoreMemoryBaseline(baselineBytes: number): void {
+        if (!Number.isFinite(baselineBytes) || baselineBytes < 0) return;
+        if (this.chargedMemoryBytes > baselineBytes) {
+            this.chargedMemoryBytes = baselineBytes;
+        }
+    }
+
+    /**
+     * Reset per-tick execution and provider counters at the boundary of a live
+     * streaming poll/tick so long-lived streams do not accumulate monotonically
+     * across hours of ticks while still bounding every single tick safely.
+     */
+    public resetForLiveTick(deadline?: number): void {
+        this.loopIterations = 0;
+        this.workUnits = 0;
+        this.bars = 0;
+        this.functionCalls = 0;
+        this.providerCalls = 0;
+        this.providerPages = 0;
+        this.providerRawBars = 0;
+        this.providerResponseBytes = 0;
+        if (deadline !== undefined) {
+            this.deadline = deadline;
+        }
     }
 
     /** Count a logical provider fetch, including cache hits. */
@@ -187,6 +224,20 @@ export class ExecutionBudget {
             throw new RangeError('maxProviderCalls must be a positive safe integer above current usage');
         }
         this.maxProviderCalls = maxProviderCalls;
+    }
+
+    public setBarsLimit(maxBars: number): void {
+        if (!Number.isSafeInteger(maxBars) || maxBars < 1 || maxBars < this.bars) {
+            throw new RangeError('maxBars must be a positive safe integer above current usage');
+        }
+        this.maxBars = maxBars;
+    }
+
+    public setMemoryLimit(maxMemoryBytes: number): void {
+        if (!Number.isSafeInteger(maxMemoryBytes) || maxMemoryBytes < 1 || maxMemoryBytes < this.chargedMemoryBytes) {
+            throw new RangeError('maxMemoryBytes must be a positive safe integer above current usage');
+        }
+        this.maxMemoryBytes = maxMemoryBytes;
     }
 
     public setDeadline(deadline: number): void {

@@ -72,9 +72,12 @@ export class History {
     }
 
     private grow(): void {
-        const cap = this.v.length * 2;
+        const oldCap = this.v.length;
+        const cap = oldCap * 2;
+        const deltaCap = cap - oldCap;
         const channels = 1 + (this.ph ? 2 : 0) + (this.qh ? 2 : 0);
-        this.budget?.chargeMemory(cap * 8 * channels + (cap + 1) * 4, 'ta.history');
+        // Charge only the net capacity increase; the old backing buffers are discarded.
+        this.budget?.chargeMemory(deltaCap * 8 * channels + deltaCap * 4, 'ta.history');
         const re = (a: Float64Array, n: number) => {
             const b = new Float64Array(n);
             b.set(a);

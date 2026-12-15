@@ -211,8 +211,8 @@ export function security(context: any) {
 
         const isLTF = ctxSeconds > reqSeconds;
 
-        const myOpenTime = Series.from(context.data.openTime).get(0);
-        const myCloseTime = Series.from(context.data.closeTime).get(0);
+        const myOpenTime = Series.valueOf(context.data.openTime);
+        const myCloseTime = Series.valueOf(context.data.closeTime);
 
         // On the realtime (live) bar, lookahead_off has no effect per TradingView behavior:
         // the current developing HTF values are returned instead of the previous completed bar.
@@ -291,9 +291,14 @@ export function security(context: any) {
             return Array.isArray(value) ? [value] : value;
         }
 
-        // Buffer to extend date range and ensure bar boundaries are covered: 30 days, or two
-        // bars of the requested timeframe so lookahead_off has a completed bar at the start.
-        const buffer = Math.max(1000 * 60 * 60 * 24 * 30, 2 * reqSeconds * 1000);
+        // Adaptive historical warmup buffer: HTF (>= 1h / D / W / M) keeps at least
+        // 30 days (or 2 bars of the requested TF) for long TA warmups, while finer
+        // intraday/seconds TFs scale proportionally (~500 bars, floored at 4 days to
+        // span holiday weekends) instead of pulling 45k-86k extra bars per call site.
+        const DAY_MS = 1000 * 60 * 60 * 24;
+        const buffer = reqSeconds >= 3600
+            ? Math.max(DAY_MS * 30, 2 * reqSeconds * 1000)
+            : Math.min(DAY_MS * 30, Math.max(DAY_MS * 4, 500 * reqSeconds * 1000));
 
         // Determine start date for secondary context.
         // Use context.sDate if available, otherwise derive from the earliest bar's

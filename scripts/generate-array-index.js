@@ -40,19 +40,46 @@ async function generateIndex() {
 
         const objectImports = objectMethods.map((m) => `import { ${m.export} as ${m.export}_factory } from './methods/${m.file}';`).join('\n');
 
-        const objectPrivateProps = objectMethods.map((m) => `    private _${m.classProp}: any;`).join('\n');
+        const tableTypeFields = objectMethods.map((m) => `    ${m.classProp}: any;`).join('\n');
+        const tableBuildFields = objectMethods.map((m) => `        ${m.classProp}: ${m.export}_factory(context),`).join('\n');
+        const methodTableHelper = `type ArrayMethodTable = {
+${tableTypeFields}
+};
 
-        const objectInitProps = objectMethods.map((m) => `        this._${m.classProp} = ${m.export}_factory(this.context);`).join('\n');
+const ARRAY_METHODS_BY_CONTEXT = new WeakMap<object, ArrayMethodTable>();
+
+function buildArrayMethods(context: any): ArrayMethodTable {
+    return {
+${tableBuildFields}
+    };
+}
+
+function getArrayMethods(context: any): ArrayMethodTable {
+    if (context && typeof context === 'object') {
+        let table = ARRAY_METHODS_BY_CONTEXT.get(context);
+        if (!table) {
+            table = buildArrayMethods(context);
+            ARRAY_METHODS_BY_CONTEXT.set(context, table);
+        }
+        return table;
+    }
+    return buildArrayMethods(context);
+}`;
+
+        const objectPrivateProps = `    private readonly _m: ArrayMethodTable;`;
+        const objectInitProps = `        this._m = getArrayMethods(this.context);`;
 
         const objectMethodDefs = objectMethods
             .map((m) => {
                 return `    ${m.classProp}(...args: any[]) {
-        return this._${m.classProp}(this, ...spreadNamedArgs(args, ARRAY_PARAMS.${m.classProp}, 1));
+        return this._m.${m.classProp}(this, ...spreadNamedArgs(args, ARRAY_PARAMS.${m.classProp}, 1));
     }`;
             })
             .join('\n\n');
 
-        const pineArrayTypeEnum = `export enum PineArrayType {
+        const pineArrayTypeEnum = `${methodTableHelper}
+
+export enum PineArrayType {
     any = '',
     box = 'box',
     bool = 'bool',

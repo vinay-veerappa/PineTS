@@ -101,6 +101,8 @@ export class PineTS {
 
     private _maxLoops: number = 500000;
     private _maxFunctionCalls: number = 500000;
+    private _maxBars: number = 100_000;
+    private _maxMemoryBytes: number = 64 * 1024 * 1024;
     private _maxProviderRawBars: number = 100_000;
     private _maxProviderCalls: number = 200;
     private _inheritedExecutionBudget?: ExecutionBudget;
@@ -129,6 +131,27 @@ export class PineTS {
         if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive safe integer');
         this._maxFunctionCalls = maxCalls;
         if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setFunctionCallLimit(maxCalls);
+    }
+
+    /**
+     * Set the maximum total bar iterations allowed across this run,
+     * including primary and secondary request contexts.
+     * @param maxBars Total bar-iteration limit (default: 100000)
+     */
+    public setMaxBars(maxBars: number) {
+        if (!Number.isSafeInteger(maxBars) || maxBars < 1) throw new RangeError('maxBars must be a positive safe integer');
+        this._maxBars = maxBars;
+        if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setBarsLimit(maxBars);
+    }
+
+    /**
+     * Set the maximum memory bytes budget allowed across this run.
+     * @param maxMemoryBytes Total memory bytes limit (default: 64 MiB)
+     */
+    public setMaxMemoryBytes(maxMemoryBytes: number) {
+        if (!Number.isSafeInteger(maxMemoryBytes) || maxMemoryBytes < 1) throw new RangeError('maxMemoryBytes must be a positive safe integer');
+        this._maxMemoryBytes = maxMemoryBytes;
+        if (!this._inheritedExecutionBudget && !this._hasBegunRun) this._providerLoadBudget.setMemoryLimit(maxMemoryBytes);
     }
 
     /**
@@ -176,6 +199,8 @@ export class PineTS {
         // local candles but get fresh run-wide counters, as before hardening.
         this._providerLoadBudget = new ExecutionBudget(this._maxLoops, {
             maxFunctionCalls: this._maxFunctionCalls,
+            maxBars: this._maxBars,
+            maxMemoryBytes: this._maxMemoryBytes,
             maxProviderRawBars: this._maxProviderRawBars,
             maxProviderCalls: this._maxProviderCalls,
             deadline: this._executionTimeoutMs === undefined ? undefined : Date.now() + this._executionTimeoutMs,
@@ -334,13 +359,38 @@ export class PineTS {
         private limit?: number,
         private sDate?: number,
         private eDate?: number,
-        options: { executionBudget?: ExecutionBudget; signal?: AbortSignal; deadline?: number } = {},
+        options: {
+            executionBudget?: ExecutionBudget;
+            signal?: AbortSignal;
+            deadline?: number;
+            maxLoops?: number;
+            maxFunctionCalls?: number;
+            maxBars?: number;
+            maxMemoryBytes?: number;
+            maxProviderRawBars?: number;
+            maxProviderCalls?: number;
+        } = {},
     ) {
+        // Apply caller budget ceilings BEFORE eager `_loadData` reserves raw bars,
+        // avoiding the race where `_loadData` ran under the 100k default before
+        // `setMaxProviderRawBars()` was called.
+        if (options.maxLoops !== undefined) this._maxLoops = options.maxLoops;
+        if (options.maxFunctionCalls !== undefined) this._maxFunctionCalls = options.maxFunctionCalls;
+        if (options.maxBars !== undefined) this._maxBars = options.maxBars;
+        if (options.maxMemoryBytes !== undefined) this._maxMemoryBytes = options.maxMemoryBytes;
+        if (options.maxProviderRawBars !== undefined) this._maxProviderRawBars = options.maxProviderRawBars;
+        if (options.maxProviderCalls !== undefined) this._maxProviderCalls = options.maxProviderCalls;
+        if (options.signal) this._abortSignal = options.signal;
+
         // Data loading starts eagerly in the constructor. Secondary executions
         // must provide their parent's budget here, before the first provider call.
         this._inheritedExecutionBudget = options.executionBudget;
         this._providerLoadBudget = options.executionBudget ?? new ExecutionBudget(this._maxLoops, {
             maxFunctionCalls: this._maxFunctionCalls,
+            maxBars: this._maxBars,
+            maxMemoryBytes: this._maxMemoryBytes,
+            maxProviderRawBars: this._maxProviderRawBars,
+            maxProviderCalls: this._maxProviderCalls,
             signal: options.signal,
             deadline: options.deadline,
         });
@@ -500,9 +550,9 @@ export class PineTS {
      */
     public stream(
         pineTSCode: Indicator | Function | String,
-        options: { pageSize?: number; live?: boolean; interval?: number; sourceMode?: SourceMode } = {},
-    ): { on: (event: 'data' | 'error' | 'warning' | 'alert', callback: Function) => void; stop: () => void } {
-        const { live = true, interval = 1000 } = options;
+        options: { pageSize?: number; live?: boolean; interval?: number; minTickDelayMs?: number; sourceMode?: SourceMode } = {},
+    ): { on: (event: 'data' | 'error' | 'warning' | 'alert', callback: Function) => void; stop: () => void; wake: () => void } {
+        const { live = true, interval = 1000, minTickDelayMs = 1000 } = options;
         const pageSize = options.pageSize || this.data.length || Infinity; // Default pageSize to full data if not provided
 
         const ind = Indicator.from(pineTSCode as any);
@@ -513,6 +563,17 @@ export class PineTS {
         const listeners: { [key: string]: Function[] } = { data: [], error: [], warning: [], alert: [] };
         let stopped = false;
         const stopController = new AbortController();
+        // Propagate any pre-existing host abort signal into stopController, and wire
+        // stopController into the execution budget so `stop()` halts in-flight loops
+        // and secondary fetches immediately instead of starving the worker thread.
+        if (this._abortSignal) {
+            if (this._abortSignal.aborted) stopController.abort();
+            else this._abortSignal.addEventListener('abort', () => stopController.abort(), { once: true });
+        }
+        if (!this._inheritedExecutionBudget) {
+            this._providerLoadBudget.setAbortSignal(stopController.signal);
+        }
+        this._abortSignal = stopController.signal;
         let sleepTimer: ReturnType<typeof setTimeout> | null = null;
         let sleepResolve: (() => void) | null = null;
 
@@ -580,6 +641,7 @@ export class PineTS {
                     enableLiveStream,
                     options.sourceMode ?? 'nativePine',
                     stopController.signal,
+                    minTickDelayMs,
                 );
 
                 for await (const ctx of iterator) {
@@ -632,11 +694,14 @@ export class PineTS {
                     }
                 }
             } catch (error) {
+                if (stopped && error instanceof PineRuntimeError && error.code === 'CANCELLED') {
+                    return;
+                }
                 emit('error', error);
             }
         })();
 
-        return { on, stop };
+        return { on, stop, wake: cancelSleep };
     }
 
     /**
@@ -753,6 +818,7 @@ export class PineTS {
         enableLiveStream: boolean = false,
         sourceMode: SourceMode = 'nativePine',
         stopSignal?: AbortSignal,
+        minTickDelayMs: number = 1000,
     ): AsyncGenerator<Context> {
         await this.ready();
         if (stopSignal?.aborted) return;
@@ -774,6 +840,7 @@ export class PineTS {
         const startIdx = this.data.length - periods;
         let processedUpToIdx = startIdx; // Track what we've fully processed
         let varSnapshot: any = null; // Snapshot of var state before last bar processing
+        let tickMemoryBaseline = 0; // chargedMemoryBytes before forming bar (for live rollback)
 
         // Unified loop handles both historical and live data
         while (!stopSignal?.aborted) {
@@ -794,6 +861,7 @@ export class PineTS {
                     await this._executeIterations(context, this._transpiledCode, processedUpToIdx, batchEnd - 1);
                     // Snapshot state before the last bar
                     varSnapshot = this._snapshotVarState(context);
+                    tickMemoryBaseline = context.executionBudget.chargedMemoryBytes;
                     // Now process the last bar
                     await this._executeIterations(context, this._transpiledCode, batchEnd - 1, batchEnd);
                 } else if (enableLiveStream && batchEnd >= availableData && toProcess === 1) {
@@ -820,8 +888,12 @@ export class PineTS {
                 break;
             }
 
-            // #3: Fetch new data, always starting from last candle's openTime
-            // Throttle: minimum 1 second between API fetches to prevent hammering
+            // #3: Fetch new data, always starting from last candle's openTime.
+            // Reset per-tick execution and provider counters at each live tick boundary so
+            // long-lived streams remain bounded per tick without dying after ~200 polls/ticks.
+            context.executionBudget.resetForLiveTick(
+                this._executionTimeoutMs === undefined ? undefined : Date.now() + this._executionTimeoutMs,
+            );
             const fetchStart = Date.now();
             const { newCandles, updatedLastCandle } = await this._updateMarketData();
             if (stopSignal?.aborted) break;
@@ -835,8 +907,8 @@ export class PineTS {
 
             // If only the last candle was updated (no new bars), throttle to avoid
             // rapid-fire fetching when the market is closed or candle is still forming
-            if (newCandles === 0 && updatedLastCandle && fetchDuration < 1000) {
-                const delay = 1000 - fetchDuration;
+            if (newCandles === 0 && updatedLastCandle && minTickDelayMs > 0 && fetchDuration < minTickDelayMs) {
+                const delay = minTickDelayMs - fetchDuration;
                 await new Promise<void>((resolve) => {
                     if (stopSignal?.aborted) {
                         resolve();
@@ -883,6 +955,12 @@ export class PineTS {
             // _restoreVarState handles var/let/const/params Series truncation,
             // so we skip _removeLastResult (which would double-pop).
             this._restoreVarState(context, varSnapshot);
+            // Ephemeral allocations from the discarded forming-bar execution (temp arrays,
+            // strings, LTF slices) are unreachable once rolled back — restore memory counter
+            // to the pre-forming-bar baseline while preserving persistent cross-bar growth.
+            if (newCandles === 0 && varSnapshot) {
+                context.executionBudget.restoreMemoryBaseline(tickMemoryBaseline);
+            }
 
             // Remove the last result, market data series, and plot entries for the forming bar
             // (these are not covered by _restoreVarState).
@@ -931,24 +1009,12 @@ export class PineTS {
      * @private
      */
     private _createPageContext(fullContext: Context, previousResultLength: number): Context {
-        // console.log('_createPageContext fullContext.inputs keys:', fullContext.inputs ? Object.keys(fullContext.inputs) : 'undefined');
-        const pageContext = new Context({
-            marketData: this.data,
-            source: this.source,
-            tickerId: this.tickerId,
-            timeframe: this.timeframe,
-            limit: this.limit,
-            sDate: this.sDate,
-            eDate: this.eDate,
-            fullContext,
-            inputs: fullContext.inputs,
-        });
-
-        pageContext.pineTSCode = fullContext.pineTSCode;
-        pageContext.transpiledFn = fullContext.transpiledFn;
-        pageContext.sourceMode = fullContext.sourceMode;
-        pageContext.pineVersion = fullContext.pineVersion;
-        pageContext.importResolver = fullContext.importResolver;
+        // Lightweight prototype-delegated page view: preserves `instanceof Context`
+        // and all context fields without constructing ~30 namespace helpers + ~150
+        // bound methods on every streaming tick.
+        const pageContext: Context = Object.create(fullContext);
+        pageContext.fullContext = fullContext;
+        pageContext.marketData = this.data;
         pageContext.idx = fullContext.idx;
 
         // Copy only the new results for this page
@@ -967,16 +1033,20 @@ export class PineTS {
             pageContext.result = fullContext.result;
         }
 
-        // Copy plots metadata
+        // Shallow snapshot of plots metadata
         pageContext.plots = { ...fullContext.plots };
-
-        // Copy runtime warnings
         pageContext.warnings = fullContext.warnings;
-
-        // Copy alert events
         pageContext.alerts = fullContext.alerts;
 
         return pageContext;
+    }
+
+    /**
+     * Incrementally refresh only this instance's market data tail without running
+     * a script body — used by `request.security_lower_tf`'s pure-builtin fast path.
+     */
+    public async updateMarketDataTail(): Promise<{ newCandles: number; updatedLastCandle: boolean }> {
+        return this._updateMarketData();
     }
 
     /**
@@ -1687,13 +1757,6 @@ export class PineTS {
                 context.result.push(result);
             }
 
-            // Sync drawing object plots after all mutations for this bar.
-            // Serializes the current state of labels/lines/boxes/etc. into plain objects
-            // so that context.plots contains safe, JSON-serializable data.
-            for (const helper of context._drawingHelpers) {
-                if (helper.syncToPlot) helper.syncToPlot();
-            }
-
             //shift context
             // THE per-bar cost centre. This opens the next bar's slot on every
             // live series, so it runs `series x bars` times — 11.0M times on a
@@ -1731,6 +1794,15 @@ export class PineTS {
             shiftVariables(context);
             if (context.lctx) {
                 context.lctx.forEach((lctx: any) => shiftVariables(lctx));
+            }
+        }
+
+        // Sync drawing object plots ONCE after the bar batch completes instead of
+        // re-serializing every live line/box/label/table on every historical bar
+        // (O(D) per batch instead of O(N * D)).
+        if (endIdx > startIdx) {
+            for (const helper of context._drawingHelpers) {
+                if (helper.syncToPlot) helper.syncToPlot();
             }
         }
 

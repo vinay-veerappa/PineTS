@@ -59,6 +59,8 @@ export class TableObject {
     public cells: (TableCell | null)[][];
     public merges: MergeRegion[];
     private _helper: any;
+    private readonly _chargedBytes: number;
+    private readonly _executionBudget?: ExecutionBudget;
 
     constructor(
         position: string = 'top_right',
@@ -90,7 +92,9 @@ export class TableObject {
         assertElementCount(cells, 'table.new');
         executionBudget?.chargeWork(validatedRows + cells, 'table.new');
         // Conservative host-side estimate: row-array overhead plus cell slots.
-        executionBudget?.chargeMemory(validatedRows * 64 + cells * 32, 'table.new');
+        this._chargedBytes = validatedRows * 64 + cells * 32;
+        this._executionBudget = executionBudget;
+        executionBudget?.chargeMemory(this._chargedBytes, 'table.new');
 
         this.id = _tableIdCounter++;
         this.position = position;
@@ -116,7 +120,10 @@ export class TableObject {
     }
 
     delete(): void {
-        this._deleted = true;
+        if (!this._deleted) {
+            this._deleted = true;
+            this._executionBudget?.creditMemory(this._chargedBytes);
+        }
     }
 
     toPlotData(): any {

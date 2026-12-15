@@ -51,6 +51,114 @@ import { boundedArrayText } from './format';
 import { MAX_STRING_CODE_UNITS } from '../limits';
 import { ARRAY_STORE, adoptArray, guardArray } from './capacity';
 
+type ArrayMethodTable = {
+    abs: any;
+    avg: any;
+    binary_search: any;
+    binary_search_leftmost: any;
+    binary_search_rightmost: any;
+    clear: any;
+    concat: any;
+    copy: any;
+    covariance: any;
+    every: any;
+    fill: any;
+    first: any;
+    get: any;
+    includes: any;
+    indexof: any;
+    insert: any;
+    join: any;
+    last: any;
+    lastindexof: any;
+    max: any;
+    median: any;
+    min: any;
+    mode: any;
+    percentile_linear_interpolation: any;
+    percentile_nearest_rank: any;
+    percentrank: any;
+    pop: any;
+    push: any;
+    range: any;
+    remove: any;
+    reverse: any;
+    set: any;
+    shift: any;
+    size: any;
+    slice: any;
+    some: any;
+    sort: any;
+    sort_indices: any;
+    standardize: any;
+    stdev: any;
+    sum: any;
+    unshift: any;
+    variance: any;
+};
+
+const ARRAY_METHODS_BY_CONTEXT = new WeakMap<object, ArrayMethodTable>();
+
+function buildArrayMethods(context: any): ArrayMethodTable {
+    return {
+        abs: abs_factory(context),
+        avg: avg_factory(context),
+        binary_search: binary_search_factory(context),
+        binary_search_leftmost: binary_search_leftmost_factory(context),
+        binary_search_rightmost: binary_search_rightmost_factory(context),
+        clear: clear_factory(context),
+        concat: concat_factory(context),
+        copy: copy_factory(context),
+        covariance: covariance_factory(context),
+        every: every_factory(context),
+        fill: fill_factory(context),
+        first: first_factory(context),
+        get: get_factory(context),
+        includes: includes_factory(context),
+        indexof: indexof_factory(context),
+        insert: insert_factory(context),
+        join: join_factory(context),
+        last: last_factory(context),
+        lastindexof: lastindexof_factory(context),
+        max: max_factory(context),
+        median: median_factory(context),
+        min: min_factory(context),
+        mode: mode_factory(context),
+        percentile_linear_interpolation: percentile_linear_interpolation_factory(context),
+        percentile_nearest_rank: percentile_nearest_rank_factory(context),
+        percentrank: percentrank_factory(context),
+        pop: pop_factory(context),
+        push: push_factory(context),
+        range: range_factory(context),
+        remove: remove_factory(context),
+        reverse: reverse_factory(context),
+        set: set_factory(context),
+        shift: shift_factory(context),
+        size: size_factory(context),
+        slice: slice_factory(context),
+        some: some_factory(context),
+        sort: sort_factory(context),
+        sort_indices: sort_indices_factory(context),
+        standardize: standardize_factory(context),
+        stdev: stdev_factory(context),
+        sum: sum_factory(context),
+        unshift: unshift_factory(context),
+        variance: variance_factory(context),
+    };
+}
+
+function getArrayMethods(context: any): ArrayMethodTable {
+    if (context && typeof context === 'object') {
+        let table = ARRAY_METHODS_BY_CONTEXT.get(context);
+        if (!table) {
+            table = buildArrayMethods(context);
+            ARRAY_METHODS_BY_CONTEXT.set(context, table);
+        }
+        return table;
+    }
+    return buildArrayMethods(context);
+}
+
 export enum PineArrayType {
     any = '',
     box = 'box',
@@ -70,96 +178,12 @@ export class PineArrayObject {
     private [ARRAY_STORE]: any[];
     // The guard handed to outside code through `array`, built on first use.
     private _array: any[] | undefined;
-    private _abs: any;
-    private _avg: any;
-    private _binary_search: any;
-    private _binary_search_leftmost: any;
-    private _binary_search_rightmost: any;
-    private _clear: any;
-    private _concat: any;
-    private _copy: any;
-    private _covariance: any;
-    private _every: any;
-    private _fill: any;
-    private _first: any;
-    private _get: any;
-    private _includes: any;
-    private _indexof: any;
-    private _insert: any;
-    private _join: any;
-    private _last: any;
-    private _lastindexof: any;
-    private _max: any;
-    private _median: any;
-    private _min: any;
-    private _mode: any;
-    private _percentile_linear_interpolation: any;
-    private _percentile_nearest_rank: any;
-    private _percentrank: any;
-    private _pop: any;
-    private _push: any;
-    private _range: any;
-    private _remove: any;
-    private _reverse: any;
-    private _set: any;
-    private _shift: any;
-    private _size: any;
-    private _slice: any;
-    private _some: any;
-    private _sort: any;
-    private _sort_indices: any;
-    private _standardize: any;
-    private _stdev: any;
-    private _sum: any;
-    private _unshift: any;
-    private _variance: any;
+    private readonly _m: ArrayMethodTable;
 
     constructor(array: any[], public type: PineArrayType, public context: any) {
         this[ARRAY_STORE] = adoptArray(array, context);
         this._array = undefined;
-        this._abs = abs_factory(this.context);
-        this._avg = avg_factory(this.context);
-        this._binary_search = binary_search_factory(this.context);
-        this._binary_search_leftmost = binary_search_leftmost_factory(this.context);
-        this._binary_search_rightmost = binary_search_rightmost_factory(this.context);
-        this._clear = clear_factory(this.context);
-        this._concat = concat_factory(this.context);
-        this._copy = copy_factory(this.context);
-        this._covariance = covariance_factory(this.context);
-        this._every = every_factory(this.context);
-        this._fill = fill_factory(this.context);
-        this._first = first_factory(this.context);
-        this._get = get_factory(this.context);
-        this._includes = includes_factory(this.context);
-        this._indexof = indexof_factory(this.context);
-        this._insert = insert_factory(this.context);
-        this._join = join_factory(this.context);
-        this._last = last_factory(this.context);
-        this._lastindexof = lastindexof_factory(this.context);
-        this._max = max_factory(this.context);
-        this._median = median_factory(this.context);
-        this._min = min_factory(this.context);
-        this._mode = mode_factory(this.context);
-        this._percentile_linear_interpolation = percentile_linear_interpolation_factory(this.context);
-        this._percentile_nearest_rank = percentile_nearest_rank_factory(this.context);
-        this._percentrank = percentrank_factory(this.context);
-        this._pop = pop_factory(this.context);
-        this._push = push_factory(this.context);
-        this._range = range_factory(this.context);
-        this._remove = remove_factory(this.context);
-        this._reverse = reverse_factory(this.context);
-        this._set = set_factory(this.context);
-        this._shift = shift_factory(this.context);
-        this._size = size_factory(this.context);
-        this._slice = slice_factory(this.context);
-        this._some = some_factory(this.context);
-        this._sort = sort_factory(this.context);
-        this._sort_indices = sort_indices_factory(this.context);
-        this._standardize = standardize_factory(this.context);
-        this._stdev = stdev_factory(this.context);
-        this._sum = sum_factory(this.context);
-        this._unshift = unshift_factory(this.context);
-        this._variance = variance_factory(this.context);
+        this._m = getArrayMethods(this.context);
     }
 
     get array(): any[] { return (this._array ??= guardArray(this[ARRAY_STORE], this.context)); }
@@ -185,174 +209,174 @@ export class PineArrayObject {
     }
 
     abs(...args: any[]) {
-        return this._abs(this, ...spreadNamedArgs(args, ARRAY_PARAMS.abs, 1));
+        return this._m.abs(this, ...spreadNamedArgs(args, ARRAY_PARAMS.abs, 1));
     }
 
     avg(...args: any[]) {
-        return this._avg(this, ...spreadNamedArgs(args, ARRAY_PARAMS.avg, 1));
+        return this._m.avg(this, ...spreadNamedArgs(args, ARRAY_PARAMS.avg, 1));
     }
 
     binary_search(...args: any[]) {
-        return this._binary_search(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search, 1));
+        return this._m.binary_search(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search, 1));
     }
 
     binary_search_leftmost(...args: any[]) {
-        return this._binary_search_leftmost(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search_leftmost, 1));
+        return this._m.binary_search_leftmost(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search_leftmost, 1));
     }
 
     binary_search_rightmost(...args: any[]) {
-        return this._binary_search_rightmost(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search_rightmost, 1));
+        return this._m.binary_search_rightmost(this, ...spreadNamedArgs(args, ARRAY_PARAMS.binary_search_rightmost, 1));
     }
 
     clear(...args: any[]) {
-        return this._clear(this, ...spreadNamedArgs(args, ARRAY_PARAMS.clear, 1));
+        return this._m.clear(this, ...spreadNamedArgs(args, ARRAY_PARAMS.clear, 1));
     }
 
     concat(...args: any[]) {
-        return this._concat(this, ...spreadNamedArgs(args, ARRAY_PARAMS.concat, 1));
+        return this._m.concat(this, ...spreadNamedArgs(args, ARRAY_PARAMS.concat, 1));
     }
 
     copy(...args: any[]) {
-        return this._copy(this, ...spreadNamedArgs(args, ARRAY_PARAMS.copy, 1));
+        return this._m.copy(this, ...spreadNamedArgs(args, ARRAY_PARAMS.copy, 1));
     }
 
     covariance(...args: any[]) {
-        return this._covariance(this, ...spreadNamedArgs(args, ARRAY_PARAMS.covariance, 1));
+        return this._m.covariance(this, ...spreadNamedArgs(args, ARRAY_PARAMS.covariance, 1));
     }
 
     every(...args: any[]) {
-        return this._every(this, ...spreadNamedArgs(args, ARRAY_PARAMS.every, 1));
+        return this._m.every(this, ...spreadNamedArgs(args, ARRAY_PARAMS.every, 1));
     }
 
     fill(...args: any[]) {
-        return this._fill(this, ...spreadNamedArgs(args, ARRAY_PARAMS.fill, 1));
+        return this._m.fill(this, ...spreadNamedArgs(args, ARRAY_PARAMS.fill, 1));
     }
 
     first(...args: any[]) {
-        return this._first(this, ...spreadNamedArgs(args, ARRAY_PARAMS.first, 1));
+        return this._m.first(this, ...spreadNamedArgs(args, ARRAY_PARAMS.first, 1));
     }
 
     get(...args: any[]) {
-        return this._get(this, ...spreadNamedArgs(args, ARRAY_PARAMS.get, 1));
+        return this._m.get(this, ...spreadNamedArgs(args, ARRAY_PARAMS.get, 1));
     }
 
     includes(...args: any[]) {
-        return this._includes(this, ...spreadNamedArgs(args, ARRAY_PARAMS.includes, 1));
+        return this._m.includes(this, ...spreadNamedArgs(args, ARRAY_PARAMS.includes, 1));
     }
 
     indexof(...args: any[]) {
-        return this._indexof(this, ...spreadNamedArgs(args, ARRAY_PARAMS.indexof, 1));
+        return this._m.indexof(this, ...spreadNamedArgs(args, ARRAY_PARAMS.indexof, 1));
     }
 
     insert(...args: any[]) {
-        return this._insert(this, ...spreadNamedArgs(args, ARRAY_PARAMS.insert, 1));
+        return this._m.insert(this, ...spreadNamedArgs(args, ARRAY_PARAMS.insert, 1));
     }
 
     join(...args: any[]) {
-        return this._join(this, ...spreadNamedArgs(args, ARRAY_PARAMS.join, 1));
+        return this._m.join(this, ...spreadNamedArgs(args, ARRAY_PARAMS.join, 1));
     }
 
     last(...args: any[]) {
-        return this._last(this, ...spreadNamedArgs(args, ARRAY_PARAMS.last, 1));
+        return this._m.last(this, ...spreadNamedArgs(args, ARRAY_PARAMS.last, 1));
     }
 
     lastindexof(...args: any[]) {
-        return this._lastindexof(this, ...spreadNamedArgs(args, ARRAY_PARAMS.lastindexof, 1));
+        return this._m.lastindexof(this, ...spreadNamedArgs(args, ARRAY_PARAMS.lastindexof, 1));
     }
 
     max(...args: any[]) {
-        return this._max(this, ...spreadNamedArgs(args, ARRAY_PARAMS.max, 1));
+        return this._m.max(this, ...spreadNamedArgs(args, ARRAY_PARAMS.max, 1));
     }
 
     median(...args: any[]) {
-        return this._median(this, ...spreadNamedArgs(args, ARRAY_PARAMS.median, 1));
+        return this._m.median(this, ...spreadNamedArgs(args, ARRAY_PARAMS.median, 1));
     }
 
     min(...args: any[]) {
-        return this._min(this, ...spreadNamedArgs(args, ARRAY_PARAMS.min, 1));
+        return this._m.min(this, ...spreadNamedArgs(args, ARRAY_PARAMS.min, 1));
     }
 
     mode(...args: any[]) {
-        return this._mode(this, ...spreadNamedArgs(args, ARRAY_PARAMS.mode, 1));
+        return this._m.mode(this, ...spreadNamedArgs(args, ARRAY_PARAMS.mode, 1));
     }
 
     percentile_linear_interpolation(...args: any[]) {
-        return this._percentile_linear_interpolation(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentile_linear_interpolation, 1));
+        return this._m.percentile_linear_interpolation(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentile_linear_interpolation, 1));
     }
 
     percentile_nearest_rank(...args: any[]) {
-        return this._percentile_nearest_rank(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentile_nearest_rank, 1));
+        return this._m.percentile_nearest_rank(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentile_nearest_rank, 1));
     }
 
     percentrank(...args: any[]) {
-        return this._percentrank(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentrank, 1));
+        return this._m.percentrank(this, ...spreadNamedArgs(args, ARRAY_PARAMS.percentrank, 1));
     }
 
     pop(...args: any[]) {
-        return this._pop(this, ...spreadNamedArgs(args, ARRAY_PARAMS.pop, 1));
+        return this._m.pop(this, ...spreadNamedArgs(args, ARRAY_PARAMS.pop, 1));
     }
 
     push(...args: any[]) {
-        return this._push(this, ...spreadNamedArgs(args, ARRAY_PARAMS.push, 1));
+        return this._m.push(this, ...spreadNamedArgs(args, ARRAY_PARAMS.push, 1));
     }
 
     range(...args: any[]) {
-        return this._range(this, ...spreadNamedArgs(args, ARRAY_PARAMS.range, 1));
+        return this._m.range(this, ...spreadNamedArgs(args, ARRAY_PARAMS.range, 1));
     }
 
     remove(...args: any[]) {
-        return this._remove(this, ...spreadNamedArgs(args, ARRAY_PARAMS.remove, 1));
+        return this._m.remove(this, ...spreadNamedArgs(args, ARRAY_PARAMS.remove, 1));
     }
 
     reverse(...args: any[]) {
-        return this._reverse(this, ...spreadNamedArgs(args, ARRAY_PARAMS.reverse, 1));
+        return this._m.reverse(this, ...spreadNamedArgs(args, ARRAY_PARAMS.reverse, 1));
     }
 
     set(...args: any[]) {
-        return this._set(this, ...spreadNamedArgs(args, ARRAY_PARAMS.set, 1));
+        return this._m.set(this, ...spreadNamedArgs(args, ARRAY_PARAMS.set, 1));
     }
 
     shift(...args: any[]) {
-        return this._shift(this, ...spreadNamedArgs(args, ARRAY_PARAMS.shift, 1));
+        return this._m.shift(this, ...spreadNamedArgs(args, ARRAY_PARAMS.shift, 1));
     }
 
     size(...args: any[]) {
-        return this._size(this, ...spreadNamedArgs(args, ARRAY_PARAMS.size, 1));
+        return this._m.size(this, ...spreadNamedArgs(args, ARRAY_PARAMS.size, 1));
     }
 
     slice(...args: any[]) {
-        return this._slice(this, ...spreadNamedArgs(args, ARRAY_PARAMS.slice, 1));
+        return this._m.slice(this, ...spreadNamedArgs(args, ARRAY_PARAMS.slice, 1));
     }
 
     some(...args: any[]) {
-        return this._some(this, ...spreadNamedArgs(args, ARRAY_PARAMS.some, 1));
+        return this._m.some(this, ...spreadNamedArgs(args, ARRAY_PARAMS.some, 1));
     }
 
     sort(...args: any[]) {
-        return this._sort(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sort, 1));
+        return this._m.sort(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sort, 1));
     }
 
     sort_indices(...args: any[]) {
-        return this._sort_indices(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sort_indices, 1));
+        return this._m.sort_indices(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sort_indices, 1));
     }
 
     standardize(...args: any[]) {
-        return this._standardize(this, ...spreadNamedArgs(args, ARRAY_PARAMS.standardize, 1));
+        return this._m.standardize(this, ...spreadNamedArgs(args, ARRAY_PARAMS.standardize, 1));
     }
 
     stdev(...args: any[]) {
-        return this._stdev(this, ...spreadNamedArgs(args, ARRAY_PARAMS.stdev, 1));
+        return this._m.stdev(this, ...spreadNamedArgs(args, ARRAY_PARAMS.stdev, 1));
     }
 
     sum(...args: any[]) {
-        return this._sum(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sum, 1));
+        return this._m.sum(this, ...spreadNamedArgs(args, ARRAY_PARAMS.sum, 1));
     }
 
     unshift(...args: any[]) {
-        return this._unshift(this, ...spreadNamedArgs(args, ARRAY_PARAMS.unshift, 1));
+        return this._m.unshift(this, ...spreadNamedArgs(args, ARRAY_PARAMS.unshift, 1));
     }
 
     variance(...args: any[]) {
-        return this._variance(this, ...spreadNamedArgs(args, ARRAY_PARAMS.variance, 1));
+        return this._m.variance(this, ...spreadNamedArgs(args, ARRAY_PARAMS.variance, 1));
     }
 }

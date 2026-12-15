@@ -204,6 +204,22 @@ function detectPureBuiltinExpression(originalSource: any, context: any): Builtin
  *                with builtin defaults resolved against the secondary's
  *                `context.data`).
  */
+function extractBuiltinValue(candle: any, expr: BuiltinExpr, fieldGetters: Array<(c: any) => any>, context: any): any {
+    if (expr.kind === 'series') {
+        return fieldGetters[0](candle);
+    }
+    if (expr.kind === 'tuple') {
+        return fieldGetters.map((g) => g(candle));
+    }
+    const fieldNames = expr.fieldNames;
+    const udt = expr.udt;
+    const fields: Record<string, any> = {};
+    for (let i = 0; i < fieldNames.length; i++) {
+        fields[fieldNames[i]] = fieldGetters[i](candle);
+    }
+    return new PineTypeObject(fields, context, udt);
+}
+
 async function buildFastBuiltinSecContext(
     context: any,
     _symbol: string,
@@ -239,36 +255,49 @@ async function buildFastBuiltinSecContext(
     const candles = (pineTS as any).data as any[];
 
     const fieldGetters = expr.builtinNames.map((n) => BUILTIN_TO_CANDLE_FIELD[n]);
-
-    let values: any[];
-    if (expr.kind === 'series') {
-        values = candles.map((c) => fieldGetters[0](c));
-    } else if (expr.kind === 'tuple') {
-        values = candles.map((c) => fieldGetters.map((g) => g(c)));
-    } else {
-        // UDT: synthesise a PineTypeObject per LTF bar. We bypass
-        // `udt.new(...)` and construct directly so the fields are
-        // populated from the LTF candle (not from the primary
-        // context's `context.data.<builtin>`, which is what the
-        // factory's defaults would resolve to).
-        const fieldNames = (expr as any).fieldNames as string[];
-        const udt = (expr as any).udt;
-        values = candles.map((c) => {
-            const fields: Record<string, any> = {};
-            for (let i = 0; i < fieldNames.length; i++) {
-                fields[fieldNames[i]] = fieldGetters[i](c);
-            }
-            return new PineTypeObject(fields, context, udt);
-        });
+    const values = new Array(candles.length);
+    for (let i = 0; i < candles.length; i++) {
+        values[i] = extractBuiltinValue(candles[i], expr, fieldGetters, context);
     }
 
     return {
-        data: {
-            openTime: { data: openTimes },
-            closeTime: { data: closeTimes },
+        pineTS,
+        fieldGetters,
+        secContext: {
+            data: {
+                openTime: { data: openTimes },
+                closeTime: { data: closeTimes },
+            },
+            params: { [expressionName]: values },
         },
-        params: { [expressionName]: values },
     };
+}
+
+/**
+ * Incremental live tail update for fast-path LTF contexts: fetches only candles
+ * at/after the last known LTF openTime (no eDate → recognized as a tail poll by
+ * streaming providers) and updates only the modified/appended tail values.
+ */
+async function updateFastBuiltinTail(
+    cached: any,
+    context: any,
+    expressionName: string,
+): Promise<void> {
+    const pineTS = cached.pineTS as PineTS | null;
+    if (!pineTS) return;
+    const { newCandles, updatedLastCandle } = await pineTS.updateMarketDataTail();
+    if (newCandles === 0 && !updatedLastCandle) return;
+
+    const candles = (pineTS as any).data as any[];
+    const values: any[] = cached.context.params[expressionName];
+    const expr: BuiltinExpr = cached._fastPathArgs.builtinExpr;
+    const fieldGetters: Array<(c: any) => any> = cached._fastPathArgs.fieldGetters;
+
+    const startIdx = Math.max(0, candles.length - newCandles - (updatedLastCandle ? 1 : 0));
+    values.length = candles.length;
+    for (let i = startIdx; i < candles.length; i++) {
+        values[i] = extractBuiltinValue(candles[i], expr, fieldGetters, context);
+    }
 }
 
 /**
@@ -374,16 +403,16 @@ export function security_lower_tf(context: any) {
             try {
                 if (builtinExpr !== null) {
                     // ── Fast path ────────────────────────────────────────
-                    const fastSecContext = await buildFastBuiltinSecContext(
+                    const built = await buildFastBuiltinSecContext(
                         context, _symbol, _timeframe, _calc_bars_count,
                         builtinExpr, _expression_name,
                     );
                     context.cache[cacheKey] = {
-                        pineTS: null,
-                        context: fastSecContext,
+                        pineTS: built.pineTS,
+                        context: built.secContext,
                         dataVersion: context.dataVersion,
                         _fastPath: true,
-                        _fastPathArgs: { builtinExpr },
+                        _fastPathArgs: { builtinExpr, fieldGetters: built.fieldGetters },
                     };
                 } else {
                     // ── Slow path: run the user script in a secondary ──
@@ -434,14 +463,7 @@ export function security_lower_tf(context: any) {
         // Refresh secondary context when main context's data has changed (streaming mode)
         if (context.dataVersion > cached.dataVersion) {
             if (cached._fastPath) {
-                // Re-fetch and rebuild the fast-path cache entry — there
-                // is no `updateTail` for fast-path entries because no
-                // PineTS instance was constructed.
-                const refreshed = await buildFastBuiltinSecContext(
-                    context, _symbol, _timeframe, _calc_bars_count,
-                    cached._fastPathArgs.builtinExpr, _expression_name,
-                );
-                cached.context = refreshed;
+                await updateFastBuiltinTail(cached, context, _expression_name);
                 cached.dataVersion = context.dataVersion;
             } else {
                 await cached.pineTS.updateTail(cached.context);
@@ -451,8 +473,8 @@ export function security_lower_tf(context: any) {
 
         const secContext = cached.context;
         
-        const myOpenTime = Series.from(context.data.openTime).get(0);
-        const myCloseTime = Series.from(context.data.closeTime).get(0);
+        const myOpenTime = Series.valueOf(context.data.openTime);
+        const myCloseTime = Series.valueOf(context.data.closeTime);
 
         const secOpenTimes = secContext.data.openTime.data;
         const secCloseTimes = secContext.data.closeTime.data;
@@ -470,33 +492,45 @@ export function security_lower_tf(context: any) {
         }
 
         const result: any[] = [];
-
-        for (let i = 0; i < secOpenTimes.length; i++) {
-            const sOpen = secOpenTimes[i];
-            const sClose = secCloseTimes[i];
-
-            // Optimization: skip bars before our window
-            if (sClose <= myOpenTime) continue;
-
-            // Stop if we passed our window
-            if (sOpen >= myCloseTime) break;
-
-            // Overlap check: The LTF bar must overlap with the HTF bar interval [myOpenTime, myCloseTime)
-            // Pine Script security_lower_tf returns all LTF bars that "belong" to the HTF bar.
-            // This typically means any LTF bar whose time is >= HTF openTime and < HTF closeTime.
-
-            // If sOpen >= myOpenTime and sOpen < myCloseTime, it belongs to this bar.
-            if (sOpen >= myOpenTime && sOpen < myCloseTime) {
-                result.push(secValues[i]);
+        const secLen = secOpenTimes.length;
+        // O(1) amortized monotonic cursor with O(log M) binary search fallback
+        // (replaces O(N * M) full scan from index 0 on every chart bar).
+        let start = 0;
+        const prevCursor = typeof cached._ltfCursor === 'number' ? cached._ltfCursor : -1;
+        if (prevCursor >= 0 && prevCursor <= secLen
+            && (prevCursor === 0 || secOpenTimes[prevCursor - 1] < myOpenTime)
+            && (prevCursor === secLen || secOpenTimes[prevCursor] >= myOpenTime)) {
+            start = prevCursor;
+        } else {
+            let lo = 0;
+            let hi = secLen;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (secOpenTimes[mid] < myOpenTime) lo = mid + 1;
+                else hi = mid;
             }
+            start = lo;
         }
 
-        // Detect if expression is a tuple (each bar value is an array)
-        const isTuple = result.length > 0 && Array.isArray(result[0]);
+        let i = start;
+        for (; i < secLen; i++) {
+            const sOpen = secOpenTimes[i];
+            if (sOpen >= myCloseTime) break;
+            if (secCloseTimes[i] <= myOpenTime) continue;
+            result.push(secValues[i]);
+        }
+        cached._ltfCursor = i;
+
+        // Detect if expression is a tuple: check both populated LTF bar tuples AND the
+        // expression shape itself so bars outside the LTF window (result.length === 0)
+        // still return a tuple of empty PineArrayObjects instead of a single array.
+        const isTuple = (result.length > 0 && Array.isArray(result[0])) || Array.isArray(_expression);
 
         if (isTuple) {
             // Transpose: per-bar tuples [[o1,c1],[o2,c2],...] → per-element arrays [PAO([o1,o2,...]), PAO([c1,c2,...])]
-            const numElements = result[0].length;
+            const numElements = result.length > 0 && Array.isArray(result[0])
+                ? result[0].length
+                : (Array.isArray(_expression) ? _expression.length : 0);
             const transposed = [];
             for (let e = 0; e < numElements; e++) {
                 const columnValues = result.map(barTuple => barTuple[e]);

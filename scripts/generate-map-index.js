@@ -40,14 +40,39 @@ async function generateIndex() {
 
         const objectImports = objectMethods.map((m) => `import { ${m.export} as ${m.export}_factory } from './methods/${m.file}';`).join('\n');
 
-        const objectPrivateProps = objectMethods.map((m) => `    private _${m.classProp}: any;`).join('\n');
+        const tableTypeFields = objectMethods.map((m) => `    ${m.classProp}: any;`).join('\n');
+        const tableBuildFields = objectMethods.map((m) => `        ${m.classProp}: ${m.export}_factory(context),`).join('\n');
+        const methodTableHelper = `type MapMethodTable = {
+${tableTypeFields}
+};
 
-        const objectInitProps = objectMethods.map((m) => `        this._${m.classProp} = ${m.export}_factory(this.context);`).join('\n');
+const MAP_METHODS_BY_CONTEXT = new WeakMap<object, MapMethodTable>();
+
+function buildMapMethods(context: any): MapMethodTable {
+    return {
+${tableBuildFields}
+    };
+}
+
+function getMapMethods(context: any): MapMethodTable {
+    if (context && typeof context === 'object') {
+        let table = MAP_METHODS_BY_CONTEXT.get(context);
+        if (!table) {
+            table = buildMapMethods(context);
+            MAP_METHODS_BY_CONTEXT.set(context, table);
+        }
+        return table;
+    }
+    return buildMapMethods(context);
+}`;
+
+        const objectPrivateProps = `    private readonly _m: MapMethodTable;`;
+        const objectInitProps = `        this._m = getMapMethods(this.context);`;
 
         const objectMethodDefs = objectMethods
             .map((m) => {
                 return `    ${m.classProp}(...args: any[]) {
-        return this._${m.classProp}(this, ...spreadNamedArgs(args, MAP_PARAMS.${m.classProp}, 1));
+        return this._m.${m.classProp}(this, ...spreadNamedArgs(args, MAP_PARAMS.${m.classProp}, 1));
     }`;
             })
             .join('\n\n');
@@ -60,6 +85,8 @@ ${objectImports}
 import { spreadNamedArgs } from '../namedArgs';
 import { MAP_PARAMS } from '../collectionParams';
 import { BoundedPineMap } from './capacity';
+
+${methodTableHelper}
 
 export class PineMapObject {
     private _map: BoundedPineMap;

@@ -94,7 +94,7 @@ export class NAHelper {
         // omits the argument, the parameter ends up holding the helper itself
         // — which must be recognised as NA, not as a regular object.
         if (series instanceof NAHelper) return true;
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         if (val instanceof NAHelper) return true;
         // null/undefined are always na
         if (val === null || val === undefined) return true;
@@ -150,16 +150,16 @@ export class AlertHelper {
     get freq_once_per_bar_close() { return ALERT_FREQ.freq_once_per_bar_close; }
 
     param(source: any, _index?: number, _id?: string) {
-        return Series.from(source).get(0);
+        return Series.valueOf(source);
     }
 
     @silentInSecondary
     any(...args: any[]): void {
         const injectedCallsiteId = extractCallsiteId(args);
         const [message, freq] = spreadNamedArgs(args, ALERT_PARAMS);
-        const msg = Series.from(message).get(0);
+        const msg = Series.valueOf(message);
         // Earlier PineTS versions used 'alert.freq_all', ...: accept those strings too.
-        const given = freq ? Series.from(freq).get(0) : ALERT_FREQ.freq_once_per_bar;
+        const given = freq ? Series.valueOf(freq) : ALERT_FREQ.freq_once_per_bar;
         const f = typeof given === 'string' && given.startsWith('alert.freq_') ? given.slice('alert.freq_'.length) : given;
 
         // Extract callsite ID: from transpiler-injected __callsiteId, or fallback counter
@@ -216,7 +216,7 @@ export class Core {
     private extractPlotOptions(options: PlotCharOptions) {
         const _options: any = {};
         for (let key in options) {
-            _options[key] = Series.from(options[key]).get(0);
+            _options[key] = Series.valueOf(options[key]);
         }
         return _options;
     }
@@ -269,20 +269,20 @@ export class Core {
     }
 
     na(series: any) {
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         // The na string is the empty string: na("") is true on TradingView. A deleted drawing is na.
         return val === null || val === undefined || val === '' || (typeof val === 'number' && isNaN(val)) || (typeof val === 'object' && val._deleted === true);
     }
     nz(series: any, replacement: number = 0) {
-        const val = Series.from(series).get(0);
-        const rep = Series.from(replacement).get(0);
+        const val = Series.valueOf(series);
+        const rep = Series.valueOf(replacement);
         return (val === null || val === undefined || (typeof val === 'number' && isNaN(val))) ? rep : val;
     }
     fixnan(series: any, callsite?: string) {
         // fixnan carries the last non-na value seen by its own call site, so a call inside a
         // conditional block only knows the bars on which the block ran.
         if (typeof callsite === 'string') {
-            const val = Series.from(series).get(0);
+            const val = Series.valueOf(series);
             const isNa = val === null || val === undefined || (typeof val === 'number' && isNaN(val));
             const taState = (this.context.taState ??= {});
             const key = `fixnan:${this.context.peekId?.() ?? ''}|${callsite}`;
@@ -313,7 +313,7 @@ export class Core {
     @silentInSecondary
     alertcondition(...args: any[]) {
         const [condition, title, message] = spreadNamedArgs(args, ALERTCONDITION_PARAMS);
-        const cond = Series.from(condition).get(0);
+        const cond = Series.valueOf(condition);
 
         const barIdx = this.context.idx;
 
@@ -340,8 +340,8 @@ export class Core {
         this._acFiredKeys.add(gateKey);
 
         // Without a title argument, the condition is named "Alert" (Pine User Manual, Alerts).
-        const t = title !== undefined && title !== null ? String(Series.from(title).get(0) ?? '') : 'Alert';
-        const m = message !== undefined && message !== null ? String(Series.from(message).get(0) ?? '') : '';
+        const t = title !== undefined && title !== null ? String(Series.valueOf(title) ?? '') : 'Alert';
+        const m = message !== undefined && message !== null ? String(Series.valueOf(message) ?? '') : '';
 
         pushAlert(
             this.context,
@@ -495,14 +495,14 @@ export class Core {
 
     //types
     bool(series: any) {
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         if (typeof val === 'boolean') return val;
         // A v5 bool can be na, so bool(na) stays na there; v6 bools are never na.
         if ((val === null || val === undefined || (typeof val === 'number' && isNaN(val))) && this.context?.pineVersion < 6) return NaN;
         return val !== null && val !== undefined && !isNaN(val) && val !== 0;
     }
     int(series: any) {
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         if (typeof val !== 'number')
             throw new Error(
                 `Cannot call "int" with argument "x"="${val}". An argument of "literal string" type was used but a "simple int" is expected.`,
@@ -510,7 +510,7 @@ export class Core {
         return Math.trunc(val);
     }
     float(series: any) {
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         if (typeof val !== 'number')
             throw new Error(
                 `Cannot call "float" with argument "x"="${val}". An argument of "literal string" type was used but a "const float" is expected.`,
@@ -520,7 +520,7 @@ export class Core {
     string(series: any) {
         //Pine Script seems to be throwing an error for any argument that is not a string
         //the following implementation might need to be updated in the future
-        const val = Series.from(series).get(0);
+        const val = Series.valueOf(series);
         // string(na) is the na string, which is the empty string.
         if (val === null || val === undefined || (typeof val === 'number' && isNaN(val))) return '';
         return val.toString();
@@ -591,7 +591,7 @@ export class Core {
                     } else if (key in fieldDefaults) {
                         // Evaluate default at construction time — handles series references
                         // (e.g. hl2) that need to resolve to the current bar's value.
-                        mappedArgs[key] = Series.from(fieldDefaults[key]).get(0);
+                        mappedArgs[key] = Series.valueOf(fieldDefaults[key]);
                     }
                     // else: field remains absent (na/undefined)
 

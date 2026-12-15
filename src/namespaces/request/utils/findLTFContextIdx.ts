@@ -9,16 +9,33 @@ export function findLTFContextIdx(
     mainContextEDate?: number,
     gaps: boolean = false
 ): number {
-    // Find the latest intrabar that is fully contained within the chart bar [myOpenTime, myCloseTime]
-    for (let i = openTime.length - 1; i >= 0; i--) {
+    const len = openTime.length;
+    if (len === 0) return -1;
+
+    // Binary search for the rightmost index with openTime[i] <= myCloseTime (O(log M)).
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (openTime[mid] <= myCloseTime) lo = mid + 1;
+        else hi = mid;
+    }
+
+    // Walk backward only across bars inside [myOpenTime, myCloseTime].
+    for (let i = lo - 1; i >= 0; i--) {
         if (closeTime[i] <= myCloseTime && openTime[i] >= myOpenTime) {
             // Found the last intrabar for this chart bar.
             // lookahead=true returns the FIRST intrabar of the chart bar, with or without gaps
             // (TradingView, historical bars: 5m request on a 60m chart).
             if (lookahead) {
-                let j = i;
-                while (j > 0 && openTime[j - 1] >= myOpenTime) j--;
-                return j;
+                let l = 0;
+                let r = i;
+                while (l < r) {
+                    const m = (l + r) >>> 1;
+                    if (openTime[m] < myOpenTime) l = m + 1;
+                    else r = m;
+                }
+                return l;
             }
 
             // lookahead=false: return the last intrabar
