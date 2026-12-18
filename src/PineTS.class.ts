@@ -15,6 +15,7 @@ import { PineRuntimeError } from './errors/PineRuntimeError';
 import { compiledArtifactKind } from './transpiler/analysis/VerifiedArtifact';
 import { renderBarAlerts } from './namespaces/alertEvents';
 import { isMarketOpenAt } from './namespaces/marketHours';
+import { cloneSnapshotValue } from './namespaces/snapshotClone';
 import { processBarOrders, barPath, beginStrategyBar, riskStartBar, riskAtBarClose, processOrdersOnClose, processMarginCall, finalizeStrategyBar, finalizeStrategyRun, applyPendingCloseMarginCall, snapshotStrategyState, restoreStrategyState, snapToTick } from './namespaces/strategy/utils';
 
 import { parseTimeframe, timeframeSeconds } from './timeframe';
@@ -1397,6 +1398,8 @@ export class PineTS {
     private _snapshotVarState(context: Context): any {
         const contextVarNames = ['const', 'var', 'let', 'params'];
         const snapshot: any = { main: {}, lctx: [] };
+        // One memo across every scope so shared `var` collections keep their aliasing in the snapshot.
+        const cloneMemo = new WeakMap<object, any>();
 
         const snapContainer = (container: any) => {
             const snap: any = {};
@@ -1406,9 +1409,12 @@ export class PineTS {
                 for (const key in container[ctxVarName]) {
                     const item = container[ctxVarName][key];
                     if (item instanceof Series) {
-                        // Save length AND the last value so we can restore both
+                        // Save length AND the last value so we can restore both. Mutable Pine values
+                        // (arrays, matrices, maps, UDTs) are stored by reference and mutated in place,
+                        // so the snapshot must hold a deep clone — `varip` is exempt from rollback.
                         const len = item.data.length;
-                        const lastVal = len > 0 ? item.data[len - 1] : undefined;
+                        const rawLast = len > 0 ? item.data[len - 1] : undefined;
+                        const lastVal = item.varip ? rawLast : cloneSnapshotValue(rawLast, cloneMemo);
                         snap[ctxVarName][key] = { len, lastVal };
                     }
                 }
@@ -1462,6 +1468,8 @@ export class PineTS {
             return keptVarip;
         };
 
+        // Shared across every scope restored in this call so aliasing between `var` collections survives.
+        const restoreMemo = new WeakMap<object, any>();
         const restoreContainer = (container: any, snap: any) => {
             dropNewVariables(container, snap);
             for (const ctxVarName of contextVarNames) {
@@ -1474,10 +1482,12 @@ export class PineTS {
                         if (item.data.length > snapInfo.len) {
                             item.data.length = snapInfo.len;
                         }
-                        // Restore the last value (which may have been modified in-place).
+                        // Restore the last value (which may have been modified in-place). Hand out a
+                        // fresh clone of the snapshot so the snapshot stays pristine for the next tick
+                        // (a restored collection is mutated again by the re-execution it precedes).
                         // A `varip` keeps the value the discarded execution left in it.
                         if (snapInfo.len > 0 && snapInfo.lastVal !== undefined && !item.varip) {
-                            item.data[snapInfo.len - 1] = snapInfo.lastVal;
+                            item.data[snapInfo.len - 1] = cloneSnapshotValue(snapInfo.lastVal, restoreMemo);
                         }
                     }
                 }
