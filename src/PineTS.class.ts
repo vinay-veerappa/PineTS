@@ -1416,6 +1416,14 @@ export class PineTS {
                         const rawLast = len > 0 ? item.data[len - 1] : undefined;
                         const lastVal = item.varip ? rawLast : cloneSnapshotValue(rawLast, cloneMemo);
                         snap[ctxVarName][key] = { len, lastVal };
+                    } else if (Array.isArray(item)) {
+                        // Plain array slots (legacy time-series arrays, and `request.param`'s
+                        // `params[name]` arrays that request.security reads by bar index). Without
+                        // truncating these on restore, a re-executed bar writes into the trailing
+                        // shift copy instead of its own index and the secondary's values go stale.
+                        const len = item.length;
+                        const rawLast = len > 0 ? item[len - 1] : undefined;
+                        snap[ctxVarName][key] = { len, lastVal: cloneSnapshotValue(rawLast, cloneMemo) };
                     }
                 }
             }
@@ -1488,6 +1496,13 @@ export class PineTS {
                         // A `varip` keeps the value the discarded execution left in it.
                         if (snapInfo.len > 0 && snapInfo.lastVal !== undefined && !item.varip) {
                             item.data[snapInfo.len - 1] = cloneSnapshotValue(snapInfo.lastVal, restoreMemo);
+                        }
+                    } else if (Array.isArray(item) && snapInfo && typeof snapInfo.len === 'number') {
+                        if (item.length > snapInfo.len) {
+                            item.length = snapInfo.len;
+                        }
+                        if (snapInfo.len > 0 && snapInfo.lastVal !== undefined) {
+                            item[snapInfo.len - 1] = cloneSnapshotValue(snapInfo.lastVal, restoreMemo);
                         }
                     }
                 }
