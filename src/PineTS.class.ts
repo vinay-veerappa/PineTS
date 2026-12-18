@@ -1492,6 +1492,7 @@ export class PineTS {
                 else if (!dropNewVariables(lctx, null)) context.lctx.delete(id);
             }
         }
+        (context as any)._varsVersion = ((context as any)._varsVersion ?? 0) + 1;
 
         // Roll the strategy ledger back to its pre-last-bar state (no-op for
         // indicators). Mutates context.strategy in place — its identity is
@@ -1813,45 +1814,81 @@ export class PineTS {
                 context.result.push(result);
             }
 
-            //shift context
-            // THE per-bar cost centre. This opens the next bar's slot on every
-            // live series, so it runs `series x bars` times — 11.0M times on a
-            // 10k-bar HTF_EMA execute (1 164 series, 1 102 pushes per bar), and
-            // it was 8-9% of self time. Two things were pure overhead:
-            //   * `container[ctxVarName][key]` re-read the bag on every key;
-            //   * `item.get(0)` paid a call plus Series.get's fractional-offset
-            //     guard 11M times to fetch the last element.
-            // Both are inlined below; what gets pushed is unchanged.
-            const shiftVariables = (container: any) => {
-                for (let ctxVarName of contextVarNames) {
-                    const bag = container[ctxVarName];
-                    if (!bag) continue;
-                    const checkHistory = historyNeeded && ctxVarName !== 'params';
-                    for (let key in bag) {
-                        if (checkHistory && !historyNeeded.has(`${ctxVarName}.${key}`)) continue;
-                        const item = bag[key];
+            // shift context
+            // THE per-bar cost centre. For transpiled Pine scripts (where
+            // `historyNeeded` is present and every var/param slot registers via
+            // init/initVar/param/peekCtx), maintain a precomputed flat list of
+            // live Series and legacy/param Arrays across `context` + all `lctx`,
+            // rebuilt ONLY when `_varsVersion` advances (bar 0, lazy branch
+            // entry, or live rollback). Eliminates per-bar `for..in`, template
+            // string allocations, `Set.has` probes, and `lctx.forEach` callbacks.
+            if (historyNeeded) {
+                const ctxAny = context as any;
+                const ver = ctxAny._varsVersion ?? 0;
+                if (ctxAny._shiftCacheVer !== ver) {
+                    const shiftSeries: Series[] = [];
+                    const shiftArrays: any[][] = [];
+                    const collect = (container: any) => {
+                        for (let b = 0; b < 4; b++) {
+                            const ctxVarName = contextVarNames[b];
+                            const bag = container[ctxVarName];
+                            if (!bag) continue;
+                            const checkHistory = ctxVarName !== 'params';
+                            for (const key in bag) {
+                                if (checkHistory && !historyNeeded.has(`${ctxVarName}.${key}`)) continue;
+                                const item = bag[key];
+                                if (item instanceof Series) shiftSeries.push(item);
+                                else if (Array.isArray(item)) shiftArrays.push(item);
+                            }
+                        }
+                    };
+                    collect(context);
+                    if (context.lctx && context.lctx.size > 0) {
+                        for (const lctx of context.lctx.values()) collect(lctx);
+                    }
+                    ctxAny._shiftSeries = shiftSeries;
+                    ctxAny._shiftArrays = shiftArrays;
+                    ctxAny._shiftCacheVer = ver;
+                }
+                const shiftSeries: Series[] = ctxAny._shiftSeries;
+                for (let j = 0, sLen = shiftSeries.length; j < sLen; j++) {
+                    const item = shiftSeries[j];
+                    const d = item.data;
+                    let lookback = item.offset;
+                    if (!Number.isInteger(lookback)) lookback = Math.trunc(lookback);
+                    const realIndex = d.length - 1 - lookback;
+                    d.push(realIndex < 0 || realIndex >= d.length ? NaN : d[realIndex]);
+                }
+                const shiftArrays: any[][] = ctxAny._shiftArrays;
+                for (let j = 0, aLen = shiftArrays.length; j < aLen; j++) {
+                    const arr = shiftArrays[j];
+                    arr.push(arr[arr.length - 1]);
+                }
+            } else {
+                const shiftVariables = (container: any) => {
+                    for (let ctxVarName of contextVarNames) {
+                        const bag = container[ctxVarName];
+                        if (!bag) continue;
+                        for (let key in bag) {
+                            const item = bag[key];
 
-                        if (item instanceof Series) {
-                            // Inlined `item.get(0)` — identical, including the
-                            // out-of-range -> NaN result and the truncation of a
-                            // fractional offset. The read is evaluated as the
-                            // push ARGUMENT, so it still sees the pre-push length.
-                            const d = item.data;
-                            let lookback = item.offset;
-                            if (!Number.isInteger(lookback)) lookback = Math.trunc(lookback);
-                            const realIndex = d.length - 1 - lookback;
-                            d.push(realIndex < 0 || realIndex >= d.length ? NaN : d[realIndex]);
-                        } else if (Array.isArray(item)) {
-                            // Legacy array support during transition
-                            item.push(item[item.length - 1]);
+                            if (item instanceof Series) {
+                                const d = item.data;
+                                let lookback = item.offset;
+                                if (!Number.isInteger(lookback)) lookback = Math.trunc(lookback);
+                                const realIndex = d.length - 1 - lookback;
+                                d.push(realIndex < 0 || realIndex >= d.length ? NaN : d[realIndex]);
+                            } else if (Array.isArray(item)) {
+                                item.push(item[item.length - 1]);
+                            }
                         }
                     }
-                }
-            };
+                };
 
-            shiftVariables(context);
-            if (context.lctx) {
-                context.lctx.forEach((lctx: any) => shiftVariables(lctx));
+                shiftVariables(context);
+                if (context.lctx) {
+                    context.lctx.forEach((lctx: any) => shiftVariables(lctx));
+                }
             }
         }
 

@@ -15,17 +15,35 @@ export function param(context: any) {
 
         if (!Array.isArray(source) && typeof source === 'object') return source;
 
-        if (!context.params[name]) context.params[name] = [];
-
         if (Array.isArray(source)) {
+            if (!context.params[name]) {
+                context.params[name] = [];
+                context._varsVersion = (context._varsVersion ?? 0) + 1;
+            }
             return new Series(source, index || 0);
         } else {
-            if (context.params[name].length === 0) {
-                context.params[name].push(source);
+            let arr = context.params[name];
+            if (!arr) {
+                arr = [source];
+                context.params[name] = arr;
+                context._varsVersion = (context._varsVersion ?? 0) + 1;
+            } else if (arr.length === 0) {
+                arr.push(source);
             } else {
-                context.params[name][context.params[name].length - 1] = source;
+                arr[arr.length - 1] = source;
             }
-            return new Series(context.params[name], index || 0);
+            if (name !== undefined && !index) {
+                const cache = context._paramSeries ?? (context._paramSeries = {});
+                let s = cache[name];
+                if (!s || s.data !== arr) {
+                    s = new Series(arr, 0);
+                    cache[name] = s;
+                } else {
+                    s.beforeStart = NaN;
+                }
+                return s;
+            }
+            return new Series(arr, index || 0);
         }
     };
 }

@@ -23,7 +23,7 @@ export function resolveSourceName(context: any, name: string): number | undefine
     if (!SOURCE_BUILTINS.has(name)) return undefined;
     const series = context?.data?.[name];
     if (series == null) return undefined;
-    return Series.from(series).get(0);
+    return Series.valueOf(series);
 }
 const INPUT_SIGNATURES = [
     ['defval', 'title', 'tooltip', 'inline', 'group', 'display'],
@@ -77,44 +77,80 @@ export function parseInputOptions(args: any[]): Partial<InputOptions> {
 }
 
 export function resolveInput(context: any, options: Partial<InputOptions>, type: KeyedType | 'any') {
+    const inputs = context.inputs;
+    // Fast path for cached const options (from parseInputOptionsCached): if `context.inputs`
+    // reference and `type` are unchanged, return the already-validated value in O(1).
+    const optAny = options as any;
+    if (optAny.__cachedConst && optAny.__resolvedType === type && optAny.__resolvedInputs === inputs) {
+        return optAny.__resolvedVal;
+    }
+
     // Override resolution, PRIMARY → fallback:
     //   0. by inputId — `in_N`, unique per declared input of a Pine script
     //   1. by varId   — the variable name; robust to empty/duplicate titles
     //   2. by title   — back-compat (legacy constructor `inputs` map and
     //                   title-keyed `.input` access both land here)
     //   3. source default
-    const inputs = context.inputs;
-    for (const key of [options.__inputId, options.__varId, options.title]) {
-        if (!key || !inputs || !Object.hasOwn(inputs, key)) continue;
-        const value = inputs[key];
-        if (value === undefined) continue;
+    let result: any = options.defval;
+    if (inputs) {
+        const k0 = options.__inputId;
+        const k1 = options.__varId;
+        const k2 = options.title;
+        let key: string | undefined;
+        let value: any;
+        if (k0 && Object.hasOwn(inputs, k0) && inputs[k0] !== undefined) {
+            key = k0;
+            value = inputs[k0];
+        } else if (k1 && Object.hasOwn(inputs, k1) && inputs[k1] !== undefined) {
+            key = k1;
+            value = inputs[k1];
+        } else if (k2 && Object.hasOwn(inputs, k2) && inputs[k2] !== undefined) {
+            key = k2;
+            value = inputs[k2];
+        }
 
-        // Only primitive, declared input values may cross into the Pine runtime.
-        // Check this before the schema validator formats an error value.
-        if (value === null || !['string', 'number', 'boolean'].includes(typeof value)) {
-            throw new TypeError(`input.${type} override must be a primitive value`);
-        }
-        let declaredType: KeyedType;
-        if (type === 'any') {
-            if (!options.__inputType && typeof options.defval === 'number' && typeof value === 'string' && SOURCE_BUILTINS.has(value)) {
-                return value; // Direct JS compatibility: source defaults lack a static Pine type tag.
+        if (key !== undefined) {
+            const vType = typeof value;
+            if (value === null || (vType !== 'string' && vType !== 'number' && vType !== 'boolean')) {
+                throw new TypeError(`input.${type} override must be a primitive value`);
             }
-            declaredType = options.__inputType
-                ?? (typeof options.defval === 'number' ? 'float'
-                    : typeof options.defval === 'boolean' ? 'bool' : 'string');
-        } else {
-            declaredType = type;
+            let declaredType: KeyedType;
+            if (type === 'any') {
+                if (!options.__inputType && typeof options.defval === 'number' && vType === 'string' && SOURCE_BUILTINS.has(value)) {
+                    result = value; // Direct JS compatibility: source defaults lack a static Pine type tag.
+                } else {
+                    declaredType = options.__inputType
+                        ?? (typeof options.defval === 'number' ? 'float'
+                            : typeof options.defval === 'boolean' ? 'bool' : 'string');
+                    result = validate({
+                        key,
+                        type: declaredType,
+                        defval: options.defval,
+                        options: declaredType === 'source' ? undefined : options.options,
+                        minval: options.minval,
+                        maxval: options.maxval,
+                    }, value, 'input');
+                }
+            } else {
+                declaredType = type;
+                result = validate({
+                    key,
+                    type: declaredType,
+                    defval: options.defval,
+                    options: declaredType === 'source' ? undefined : options.options,
+                    minval: options.minval,
+                    maxval: options.maxval,
+                }, value, 'input');
+            }
         }
-        return validate({
-            key,
-            type: declaredType,
-            defval: options.defval,
-            options: declaredType === 'source' ? undefined : options.options,
-            minval: options.minval,
-            maxval: options.maxval,
-        }, value, 'input');
     }
-    return options.defval;
+
+    if (optAny.__cachedConst) {
+        optAny.__resolvedType = type;
+        optAny.__resolvedInputs = inputs;
+        optAny.__resolvedVal = result;
+    }
+    return result;
 }
 
 /**
@@ -132,6 +168,7 @@ export function parseInputOptionsCached(context: any, args: any[]): Partial<Inpu
     let options = cache.get(id);
     if (!options) {
         options = parseInputOptions(args);
+        (options as any).__cachedConst = true;
         cache.set(id, options);
     }
     return options;

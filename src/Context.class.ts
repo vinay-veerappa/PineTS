@@ -160,6 +160,10 @@ export class Context {
     public var: any = {};
     public let: any = {};
     public lctx: Map<string, any> = new Map();
+    /** Bumped whenever a new Series/Array slot is created or removed in any var bag or lctx. */
+    public _varsVersion: number = 0;
+    /** Cached Series wrappers per named scalar param slot (keeps `this.params[name]` as `any[]`). */
+    public _paramSeries: Record<string, Series> = {};
 
     public result: any = undefined;
     public plots: any = {};
@@ -737,6 +741,7 @@ export class Context {
 
         // If target doesn't exist, create new Series
         if (!trg) {
+            this._varsVersion++;
             return this.typedSeries([value], value);
         }
 
@@ -750,10 +755,12 @@ export class Context {
         // Legacy: if trg is an array, convert to Series
         if (Array.isArray(trg)) {
             trg[trg.length - 1] = value;
+            this._varsVersion++;
             return this.typedSeries(trg, value);
         }
 
         // Default: create new Series
+        this._varsVersion++;
         return this.typedSeries([value], value);
     }
 
@@ -780,6 +787,7 @@ export class Context {
         if (trg) {
             return trg;
         }
+        this._varsVersion++;
 
         // First bar: evaluate thunk if source is a deferred factory call
         if (typeof src === 'function') {
@@ -862,16 +870,34 @@ export class Context {
         if (isScalarHelper(source)) source = source.__value;
         if (!Array.isArray(source) && typeof source === 'object') return source;
 
-        if (!this.params[name]) this.params[name] = [];
         if (Array.isArray(source)) {
+            if (!this.params[name]) {
+                this.params[name] = [];
+                this._varsVersion++;
+            }
             return new Series(source, index || 0);
         } else {
-            if (this.params[name].length === 0) {
-                this.params[name].push(source);
+            let arr = this.params[name];
+            if (!arr) {
+                arr = [source];
+                this.params[name] = arr;
+                this._varsVersion++;
+            } else if (arr.length === 0) {
+                arr.push(source);
             } else {
-                this.params[name][this.params[name].length - 1] = source;
+                arr[arr.length - 1] = source;
             }
-            return this.typedSeries(this.params[name], source, index || 0);
+            if (name !== undefined && !index) {
+                let s = this._paramSeries[name];
+                if (!s || s.data !== arr) {
+                    s = this.typedSeries(arr, source, 0);
+                    this._paramSeries[name] = s;
+                } else {
+                    s.beforeStart = typeof source === 'boolean' && this.pineVersion >= 6 ? false : NaN;
+                }
+                return s;
+            }
+            return this.typedSeries(arr, source, index || 0);
         }
     }
 
@@ -893,12 +919,18 @@ export class Context {
             state.data.push(v);
             state.idx = this.idx;
         } else state.data[state.data.length - 1] = v;
-        const series = this.typedSeries(state.data, v);
+        let series = state.series;
+        if (!series) {
+            series = this.typedSeries(state.data, v);
+            state.series = series;
+        } else {
+            series.beforeStart = typeof v === 'boolean' && this.pineVersion >= 6 ? false : NaN;
+        }
         if (value instanceof Series && value.beforeStart !== undefined) series.beforeStart = value.beforeStart;
         return series;
     }
 
-    private callParams = new Map<string, { idx: number; data: any[] }>();
+    private callParams = new Map<string, { idx: number; data: any[]; series?: Series }>();
 
     /**
      * Access a series value with Pine Script semantics (reverse order)
@@ -1060,6 +1092,7 @@ export class Context {
                 var: {},
             };
             this.lctx.set(id, ctx);
+            this._varsVersion++;
         }
         return ctx;
     }
