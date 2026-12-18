@@ -72,4 +72,27 @@ export class Series {
         }
         return source;
     }
+
+    /**
+     * Zero-allocation equivalent of `Series.from(source).get(index)`: reads a
+     * Series, array, dual-use helper (`__value`), or scalar at `index` without
+     * constructing a throwaway `[source]` array or `Series` wrapper.
+     */
+    static valueAt(source: any, index: number = 0): any {
+        if (index === 0 || index == null || Number.isNaN(index)) return Series.valueOf(source);
+        const idx = Number.isInteger(index) ? index : Math.trunc(index);
+        if (idx === 0) return Series.valueOf(source);
+        if (source instanceof Series) return source.get(idx);
+        if (source == null || typeof source !== 'object') return NaN;
+        if (Array.isArray(source)) {
+            const real = source.length - 1 - idx;
+            return real < 0 || real >= source.length ? NaN : source[real];
+        }
+        if ('__value' in source) {
+            const inner = source.__value;
+            if (inner instanceof Series) return inner.get(idx);
+            if (inner === null || typeof inner !== 'object') return NaN;
+        }
+        return NaN;
+    }
 }

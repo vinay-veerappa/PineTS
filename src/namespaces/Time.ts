@@ -31,17 +31,28 @@ interface DateParts {
     dayOfWeek: number; // JS convention: 0=Sun, 1=Mon, ..., 6=Sat
 }
 
+// 1-slot exact (timezone, timestamp) cache: scripts routinely read year(), month(),
+// dayofmonth(), hour(), minute(), dayofweek() on the exact same bar timestamp.
+let _lastPartsTs = NaN;
+let _lastPartsTz = '';
+let _lastParts: DateParts | null = null;
+
 /**
  * Decompose a UTC-millisecond timestamp into calendar parts
  * interpreted in the given timezone.
  */
 export function getDatePartsInTimezone(timestamp: number, timezone: string): DateParts {
+    if (timestamp === _lastPartsTs && timezone === _lastPartsTz && _lastParts !== null) {
+        return _lastParts;
+    }
+
     const tzNorm = timezone.trim();
+    let res: DateParts;
 
     // Fast path: plain UTC / GMT / Etc/UTC
     if (tzNorm === 'UTC' || tzNorm === 'GMT' || tzNorm === 'Etc/UTC') {
         const d = new Date(timestamp);
-        return {
+        res = {
             year: d.getUTCFullYear(),
             month: d.getUTCMonth() + 1,
             day: d.getUTCDate(),
@@ -50,55 +61,64 @@ export function getDatePartsInTimezone(timestamp: number, timezone: string): Dat
             second: d.getUTCSeconds(),
             dayOfWeek: d.getUTCDay(),
         };
+    } else {
+        // UTC/GMT offset notation: "UTC+5", "GMT-03:30", etc.
+        const c0 = tzNorm.charCodeAt(0);
+        const offsetMatch =
+            c0 === 85 || c0 === 117 || c0 === 71 || c0 === 103
+                ? tzNorm.match(/^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/i)
+                : null;
+        if (offsetMatch) {
+            const sign = offsetMatch[1] === '+' ? 1 : -1;
+            const offsetHours = parseInt(offsetMatch[2], 10);
+            const offsetMinutes = parseInt(offsetMatch[3] || '0', 10);
+            const totalOffsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60 * 1000;
+            const d = new Date(timestamp + totalOffsetMs);
+            res = {
+                year: d.getUTCFullYear(),
+                month: d.getUTCMonth() + 1,
+                day: d.getUTCDate(),
+                hour: d.getUTCHours(),
+                minute: d.getUTCMinutes(),
+                second: d.getUTCSeconds(),
+                dayOfWeek: d.getUTCDay(),
+            };
+        } else {
+            // IANA timezone name — resolve the offset (cached per UTC day; see
+            // tzOffset.ts) and read the parts arithmetically.
+            try {
+                const d = new Date(timestamp + timezoneOffsetMs(timezone, timestamp));
+                res = {
+                    year: d.getUTCFullYear(),
+                    month: d.getUTCMonth() + 1,
+                    day: d.getUTCDate(),
+                    hour: d.getUTCHours(),
+                    minute: d.getUTCMinutes(),
+                    second: d.getUTCSeconds(),
+                    dayOfWeek: d.getUTCDay(),
+                };
+            } catch {
+                // Fallback to UTC on error
+                const d = new Date(timestamp);
+                res = {
+                    year: d.getUTCFullYear(),
+                    month: d.getUTCMonth() + 1,
+                    day: d.getUTCDate(),
+                    hour: d.getUTCHours(),
+                    minute: d.getUTCMinutes(),
+                    second: d.getUTCSeconds(),
+                    dayOfWeek: d.getUTCDay(),
+                };
+            }
+        }
     }
 
-    // UTC/GMT offset notation: "UTC+5", "GMT-03:30", etc.
-    const offsetMatch = tzNorm.match(/^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/i);
-    if (offsetMatch) {
-        const sign = offsetMatch[1] === '+' ? 1 : -1;
-        const offsetHours = parseInt(offsetMatch[2], 10);
-        const offsetMinutes = parseInt(offsetMatch[3] || '0', 10);
-        const totalOffsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60 * 1000;
-        const d = new Date(timestamp + totalOffsetMs);
-        return {
-            year: d.getUTCFullYear(),
-            month: d.getUTCMonth() + 1,
-            day: d.getUTCDate(),
-            hour: d.getUTCHours(),
-            minute: d.getUTCMinutes(),
-            second: d.getUTCSeconds(),
-            dayOfWeek: d.getUTCDay(),
-        };
+    if (!Number.isNaN(timestamp)) {
+        _lastPartsTs = timestamp;
+        _lastPartsTz = timezone;
+        _lastParts = res;
     }
-
-    // IANA timezone name — resolve the offset (cached per UTC day; see
-    // tzOffset.ts) and read the parts arithmetically. This is the same
-    // shape as the fixed-offset branch above, and ~32x cheaper than a
-    // per-call Intl.formatToParts — these run ONCE PER BAR.
-    try {
-        const d = new Date(timestamp + timezoneOffsetMs(timezone, timestamp));
-        return {
-            year: d.getUTCFullYear(),
-            month: d.getUTCMonth() + 1,
-            day: d.getUTCDate(),
-            hour: d.getUTCHours(),
-            minute: d.getUTCMinutes(),
-            second: d.getUTCSeconds(),
-            dayOfWeek: d.getUTCDay(),
-        };
-    } catch {
-        // Fallback to UTC on error
-        const d = new Date(timestamp);
-        return {
-            year: d.getUTCFullYear(),
-            month: d.getUTCMonth() + 1,
-            day: d.getUTCDate(),
-            hour: d.getUTCHours(),
-            minute: d.getUTCMinutes(),
-            second: d.getUTCSeconds(),
-            dayOfWeek: d.getUTCDay(),
-        };
-    }
+    return res;
 }
 
 // ── ISO week number helper ───────────────────────────────────────────
@@ -215,7 +235,7 @@ export class TimeHelper {
     }
 
     param(source: any, index: number = 0) {
-        return Series.from(source).get(index);
+        return Series.valueAt(source, index);
     }
 
     any(...args: any[]) {
@@ -239,9 +259,9 @@ export class TimeHelper {
 
         // The chart bar's own time: read from the data.
         if (sameTf && barsBack >= 0 && tfBarsBack === 0) {
-            const own = Series.from(this.context.data[this.dataField]).get(barsBack);
+            const own = Series.valueAt(this.context.data[this.dataField], barsBack);
             if (own == null || isNaN(own)) return NaN;
-            return inSession(isClose ? Series.from(this.context.data.openTime).get(barsBack) : own, own);
+            return inSession(isClose ? Series.valueAt(this.context.data.openTime, barsBack) : own, own);
         }
 
         const chartTf = parseTimeframe(this.context.timeframe);
@@ -375,6 +395,7 @@ export class TimeComponentHelper {
     /** Extracted component per bar, kept in lockstep with data.openTime. */
     private _cache: number[] = [];
     private _cacheTimezone: string | null = null;
+    private _cachedSeries: Series | null = null;
 
     constructor(context: any, extractor: (parts: DateParts) => number) {
         this.context = context;
@@ -389,6 +410,7 @@ export class TimeComponentHelper {
         if (timezone !== this._cacheTimezone) {
             this._cache = [];
             this._cacheTimezone = timezone;
+            this._cachedSeries = null;
         }
         const cache = this._cache;
         // Streaming updates pop bars off openTime before re-pushing them;
@@ -399,21 +421,45 @@ export class TimeComponentHelper {
             cache.push(t == null || isNaN(t) ? NaN : this.extractor(getDatePartsInTimezone(t, timezone)));
         }
 
-        return new Series(cache, openTime instanceof Series ? openTime.offset : 0);
+        const offset = openTime instanceof Series ? openTime.offset : 0;
+        if (offset === 0) {
+            if (!this._cachedSeries) this._cachedSeries = new Series(cache, 0);
+            return this._cachedSeries;
+        }
+        return new Series(cache, offset);
     }
 
     param(source: any, index: number = 0) {
-        return Series.from(source).get(index);
+        return Series.valueAt(source, index);
     }
 
     any(...args: any[]) {
-        const unwrapped = unwrapTimeArgs(args);
-
+        const len = args.length;
         // No args → same as bare identifier (current bar's value)
-        if (unwrapped.length === 0) {
+        if (len === 0) {
             return this.__value.get(0);
         }
 
+        // Fast path for positional (time) and (time, timezone) calls — skips unwrapTimeArgs
+        // and parseArgsForPineParams on the hottest calendar loop calls (year/month/day/hour).
+        if (len <= 2) {
+            const a0 = args[0] instanceof Series ? args[0].get(0) : args[0];
+            if (typeof a0 === 'number') {
+                if (len === 1) {
+                    if (isNaN(a0)) return NaN;
+                    const timezone = this.context.pine?.syminfo?.timezone || 'UTC';
+                    return this.extractor(getDatePartsInTimezone(a0, timezone));
+                }
+                const a1 = args[1] instanceof Series ? args[1].get(0) : args[1];
+                if (a1 === undefined || typeof a1 === 'string') {
+                    if (isNaN(a0)) return NaN;
+                    const timezone = a1 || this.context.pine?.syminfo?.timezone || 'UTC';
+                    return this.extractor(getDatePartsInTimezone(a0, timezone));
+                }
+            }
+        }
+
+        const unwrapped = unwrapTimeArgs(args);
         const parsed = parseArgsForPineParams<any>(unwrapped, TIME_COMPONENT_SIGNATURES, TIME_COMPONENT_ARGS_TYPES);
 
         const timestamp = parsed.time;

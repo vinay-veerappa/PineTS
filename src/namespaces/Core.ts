@@ -74,6 +74,18 @@ export function parseIndicatorOptions(args: any[]): Partial<IndicatorOptions> {
 const LIBRARY_SIGNATURE = ['title', 'overlay', 'dynamic_requests'];
 const LIBRARY_ARGS_TYPES = { title: 'string', overlay: 'boolean', dynamic_requests: 'boolean' };
 
+// 16-entry zero-allocation ring cache for `_timestampFromComponents` (power of 2).
+const TS_CACHE_SIZE = 16;
+const _tsCacheTz: string[] = new Array(TS_CACHE_SIZE).fill('');
+const _tsCacheY: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheM: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheD: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheH: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheMin: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheS: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+const _tsCacheVal: number[] = new Array(TS_CACHE_SIZE).fill(NaN);
+let _tsCacheNext = 0;
+
 /**
  * NAHelper implements the dual-use `na` identifier.
  * - Bare `na` → `na.__value` → NaN
@@ -85,7 +97,7 @@ export class NAHelper {
     }
 
     param(source: any, index: number = 0) {
-        return Series.from(source).get(index);
+        return Series.valueAt(source, index);
     }
 
     any(series: any) {
@@ -221,6 +233,11 @@ export class Core {
         return _options;
     }
     indicator(...args) {
+        // indicator() metadata is compile-time constant per script; once resolved on bar 0
+        // (or the first bar that executes it), skip re-parsing and re-validating on every bar.
+        if (this.context.indicator && this.context.idx > 0) {
+            return this.context.indicator;
+        }
         // The transpiler wraps every positional arg with `$.param(...)`, which
         // promotes booleans / numbers to a `Series` instance (strings and
         // objects pass through as-is). Multi-signature matching in
@@ -372,6 +389,50 @@ export class Core {
      *   timestamp(timezone, year, month, day, hour?, minute?, second?) — components, explicit timezone
      */
     timestamp(...args: any[]) {
+        const len = args.length;
+        // Fast path for positional component forms (the hot path in calendar/session scripts):
+        //   timestamp(timezone, year, month, day, hour?, minute?, second?)
+        //   timestamp(year, month, day, hour?, minute?, second?)
+        // Avoids allocating `args.map(...)` + running `parseArgsForPineParams` per call.
+        if (len >= 3 && len <= 7) {
+            const a0 = args[0] instanceof Series ? args[0].get(0) : args[0];
+            if (typeof a0 === 'string' && len >= 4) {
+                const y = args[1] instanceof Series ? args[1].get(0) : args[1];
+                const m = args[2] instanceof Series ? args[2].get(0) : args[2];
+                const d = args[3] instanceof Series ? args[3].get(0) : args[3];
+                const h = len > 4 ? (args[4] instanceof Series ? args[4].get(0) : args[4]) : 0;
+                const min = len > 5 ? (args[5] instanceof Series ? args[5].get(0) : args[5]) : 0;
+                const s = len > 6 ? (args[6] instanceof Series ? args[6].get(0) : args[6]) : 0;
+                if (
+                    typeof y === 'number' &&
+                    typeof m === 'number' &&
+                    typeof d === 'number' &&
+                    (h === undefined || typeof h === 'number') &&
+                    (min === undefined || typeof min === 'number') &&
+                    (s === undefined || typeof s === 'number')
+                ) {
+                    const timezone = a0 || this.context.pine?.syminfo?.timezone || 'UTC';
+                    return this._timestampFromComponents(timezone, y, m, d, h || 0, min || 0, s || 0);
+                }
+            } else if (typeof a0 === 'number' && len <= 6) {
+                const m = args[1] instanceof Series ? args[1].get(0) : args[1];
+                const d = args[2] instanceof Series ? args[2].get(0) : args[2];
+                const h = len > 3 ? (args[3] instanceof Series ? args[3].get(0) : args[3]) : 0;
+                const min = len > 4 ? (args[4] instanceof Series ? args[4].get(0) : args[4]) : 0;
+                const s = len > 5 ? (args[5] instanceof Series ? args[5].get(0) : args[5]) : 0;
+                if (
+                    typeof m === 'number' &&
+                    typeof d === 'number' &&
+                    (h === undefined || typeof h === 'number') &&
+                    (min === undefined || typeof min === 'number') &&
+                    (s === undefined || typeof s === 'number')
+                ) {
+                    const timezone = this.context.pine?.syminfo?.timezone || 'UTC';
+                    return this._timestampFromComponents(timezone, a0, m, d, h || 0, min || 0, s || 0);
+                }
+            }
+        }
+
         // Unwrap Series values before passing to the signature parser
         const unwrapped = args.map((a) => (a instanceof Series ? a.get(0) : a));
         const parsed = parseArgsForPineParams<any>(unwrapped, TIMESTAMP_SIGNATURES, TIMESTAMP_ARGS_TYPES);
@@ -440,57 +501,86 @@ export class Core {
         minute: number,
         second: number,
     ): number {
+        // 16-slot zero-allocation ring cache: session-boundary computations repeat the exact
+        // same (tz, y, m, d, h, min, s) tuples on every bar of a day.
+        for (let i = 0; i < TS_CACHE_SIZE; i++) {
+            if (
+                _tsCacheD[i] === day &&
+                _tsCacheH[i] === hour &&
+                _tsCacheMin[i] === minute &&
+                _tsCacheM[i] === month &&
+                _tsCacheY[i] === year &&
+                _tsCacheS[i] === second &&
+                _tsCacheTz[i] === timezone
+            ) {
+                return _tsCacheVal[i];
+            }
+        }
+
         // Pine Script months are 1-based, JS Date months are 0-based
         // Pine Script allows out-of-range values (they roll over), and so does JS Date
-        const utcDate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-        // Fix 2-digit years: new Date(Date.UTC(20, ...)) gives 1920, not 0020
-        if (year >= 0 && year < 100) utcDate.setUTCFullYear(year);
+        let utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+        // Fix 2-digit years: Date.UTC(20, ...) gives 1920, not 0020
+        if (year >= 0 && year < 100) {
+            const tmp = new Date(utcMs);
+            tmp.setUTCFullYear(year);
+            utcMs = tmp.getTime();
+        }
 
-        // For plain UTC, return directly
+        let result: number;
         const tzNorm = timezone.trim();
         if (tzNorm === 'UTC' || tzNorm === 'GMT' || tzNorm === 'Etc/UTC') {
-            return utcDate.getTime();
+            result = utcMs;
+        } else {
+            // Try parsing as UTC/GMT offset: "UTC+5", "UTC-03:30", "GMT+5:30"
+            const c0 = tzNorm.charCodeAt(0);
+            const offsetMatch =
+                c0 === 85 || c0 === 117 || c0 === 71 || c0 === 103
+                    ? tzNorm.match(/^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/i)
+                    : null;
+            if (offsetMatch) {
+                const sign = offsetMatch[1] === '+' ? 1 : -1;
+                const offsetHours = parseInt(offsetMatch[2], 10);
+                const offsetMinutes = parseInt(offsetMatch[3] || '0', 10);
+                const totalOffsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60 * 1000;
+                // The user's components are in the given offset, so subtract to get UTC
+                result = utcMs - totalOffsetMs;
+            } else {
+                // IANA timezone name — use cached UTC-day offset resolution
+                try {
+                    result = this._timestampFromIANA(timezone, utcMs);
+                } catch {
+                    // Fallback to UTC if timezone is unrecognized
+                    result = utcMs;
+                }
+            }
         }
 
-        // Try parsing as UTC/GMT offset: "UTC+5", "UTC-03:30", "GMT+5:30"
-        const offsetMatch = tzNorm.match(/^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/i);
-        if (offsetMatch) {
-            const sign = offsetMatch[1] === '+' ? 1 : -1;
-            const offsetHours = parseInt(offsetMatch[2], 10);
-            const offsetMinutes = parseInt(offsetMatch[3] || '0', 10);
-            const totalOffsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60 * 1000;
-            // The user's components are in the given offset, so subtract to get UTC
-            return utcDate.getTime() - totalOffsetMs;
+        if (!Number.isNaN(result)) {
+            const slot = _tsCacheNext;
+            _tsCacheNext = (slot + 1) & (TS_CACHE_SIZE - 1);
+            _tsCacheTz[slot] = timezone;
+            _tsCacheY[slot] = year;
+            _tsCacheM[slot] = month;
+            _tsCacheD[slot] = day;
+            _tsCacheH[slot] = hour;
+            _tsCacheMin[slot] = minute;
+            _tsCacheS[slot] = second;
+            _tsCacheVal[slot] = result;
         }
-
-        // IANA timezone name — use Intl to compute the offset
-        try {
-            return this._timestampFromIANA(timezone, year, month, day, hour, minute, second);
-        } catch {
-            // Fallback to UTC if timezone is unrecognized
-            return utcDate.getTime();
-        }
+        return result;
     }
 
     /**
      * Convert calendar components in an IANA timezone to a UTC timestamp.
-     * Uses Intl.DateTimeFormat to determine the timezone offset.
+     * Uses cached UTC-day offset resolution (see tzOffset.ts).
      */
-    private _timestampFromIANA(timezone: string, year: number, month: number, day: number, hour: number, minute: number, second: number): number {
-        // Build a rough UTC estimate, then shift it by the zone's offset at
-        // that instant. Single-pass by design (matching the pre-cache
-        // behaviour): a wall-clock time inside a DST gap or fold is
-        // genuinely ambiguous, and Pine resolves it this way.
-        const utcEstimate = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-        if (year >= 0 && year < 100) utcEstimate.setUTCFullYear(year);
-
-        // Offset resolution is cached per UTC day — the per-call
-        // Intl.formatToParts it replaces was 26% of a profiled 10k-bar
-        // execute. See tzOffset.ts for why the cache stays exact.
-        const offsetMs = timezoneOffsetMs(timezone, utcEstimate.getTime());
+    private _timestampFromIANA(timezone: string, utcEstimateMs: number): number {
+        // Offset resolution is cached per UTC day — see tzOffset.ts for why the cache stays exact.
+        const offsetMs = timezoneOffsetMs(timezone, utcEstimateMs);
 
         // The user's components are local to the timezone, so subtract the offset
-        return utcEstimate.getTime() - offsetMs;
+        return utcEstimateMs - offsetMs;
     }
 
     //types

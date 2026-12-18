@@ -21,7 +21,7 @@ const ALLOW_ZERO = new Set(['change', 'mom', 'roc', 'pivothigh', 'pivotlow']);
 const OPTIONAL_SOURCE = new Set(['highest', 'highestbars', 'lowest', 'lowestbars']);
 
 function checkLength(value: unknown, method: string, allowZero: boolean): void {
-    const length = Series.from(value).get(0);
+    const length = Series.valueOf(value);
     if (allowZero && length === 0) return;
     assertTaLength(length, method);
 }
@@ -37,8 +37,8 @@ export function wrapTaLengthPolicy<T extends (...args: any[]) => any>(name: stri
             const indices = args.length === 2 || typeof args[2] === 'string' ? [0, 1] : [1, 2];
             // Pivot strengths are truncated by the method, so validate the same effective
             // integers here before any state or native work is started.
-            const left = Math.trunc(Series.from(args[indices[0]]).get(0));
-            const right = Math.trunc(Series.from(args[indices[1]]).get(0));
+            const left = Math.trunc(Series.valueOf(args[indices[0]]));
+            const right = Math.trunc(Series.valueOf(args[indices[1]]));
             if (left !== 0) assertTaLength(left, label);
             if (right !== 0) assertTaLength(right, label);
             assertTaLength(left + right + 1, label);

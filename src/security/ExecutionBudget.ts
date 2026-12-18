@@ -30,6 +30,9 @@ export class ExecutionBudget {
     private signal?: AbortSignal;
     private readonly providerAbortController = new AbortController();
     private signalListener?: () => void;
+    private aborted = false;
+    private workChecks = 0;
+    private memoryChecks = 0;
 
     constructor(
         maxLoopIterations = 500000,
@@ -91,7 +94,8 @@ export class ExecutionBudget {
     }
 
     public enterFunctionCall(): void {
-        this.checkInterruption();
+        if (this.aborted) this.throwCancelled();
+        if ((this.functionCalls & 255) === 0) this.checkInterruption();
         if (this.functionCalls >= this.maxFunctionCalls) this.exhausted('function calls');
         if (this.callDepth >= 512) this.exhausted('function call depth');
         this.functionCalls++;
@@ -104,14 +108,16 @@ export class ExecutionBudget {
 
     /** Charge predicted native work before the built-in starts. */
     public chargeWork(units: number, method?: string): void {
-        this.checkInterruption();
+        if (this.aborted) this.throwCancelled();
+        if ((this.workChecks++ & 255) === 0) this.checkInterruption();
         this.chargeAmount(units, this.workUnits, this.maxWorkUnits, 'work units', method);
         this.workUnits += units;
     }
 
     /** Charge output and temporary bytes before allocation. */
     public chargeMemory(bytes: number, method?: string): void {
-        this.checkInterruption();
+        if (this.aborted) this.throwCancelled();
+        if ((this.memoryChecks++ & 255) === 0) this.checkInterruption();
         this.chargeAmount(bytes, this.chargedMemoryBytes, this.maxMemoryBytes, 'memory bytes', method);
         this.chargedMemoryBytes += bytes;
     }
@@ -144,6 +150,8 @@ export class ExecutionBudget {
         this.providerPages = 0;
         this.providerRawBars = 0;
         this.providerResponseBytes = 0;
+        this.workChecks = 0;
+        this.memoryChecks = 0;
         if (deadline !== undefined) {
             this.deadline = deadline;
         }
@@ -248,7 +256,10 @@ export class ExecutionBudget {
     public setAbortSignal(signal: AbortSignal): void {
         if (this.signal && this.signalListener) this.signal.removeEventListener('abort', this.signalListener);
         this.signal = signal;
-        this.signalListener = () => this.providerAbortController.abort();
+        this.signalListener = () => {
+            this.aborted = true;
+            this.providerAbortController.abort();
+        };
         if (signal.aborted) this.signalListener();
         else signal.addEventListener('abort', this.signalListener, { once: true });
     }
@@ -260,8 +271,12 @@ export class ExecutionBudget {
         if (amount > maximum - used) this.exhausted(dimension, method);
     }
 
+    private throwCancelled(): never {
+        throw new PineRuntimeError('Script execution was cancelled.', 'execution.cancelled', 'CANCELLED');
+    }
+
     private checkInterruption(): void {
-        if (this.providerAbortController.signal.aborted) throw new PineRuntimeError('Script execution was cancelled.', 'execution.cancelled', 'CANCELLED');
+        if (this.aborted || this.providerAbortController.signal.aborted) this.throwCancelled();
         if (this.deadline !== undefined && Date.now() >= this.deadline) {
             throw new PineRuntimeError('Script execution deadline exceeded.', 'execution.deadline', 'DEADLINE_EXCEEDED');
         }
