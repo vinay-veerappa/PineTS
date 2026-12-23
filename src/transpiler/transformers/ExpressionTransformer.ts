@@ -1628,19 +1628,22 @@ export function transformFunctionArgument(arg: any, namespace: string, scopeMana
             const [varName, kind] = scopeManager.getVariable(name);
             const isRenamed = varName !== name;
 
+            // Function parameters (local series vars) need $.get(w, 0).field unwrapping.
+            // Check BEFORE `isRenamed`: a parameter whose name matches a global UDT type
+            // (`manage_kz(kz kz, ...)`) resolves to `glb1_kz` in the outer scope, so
+            // `isRenamed` is true even though `kz` refers to the local parameter here.
+            if (scopeManager.isLocalSeriesVar(name)) {
+                const plainId = ASTFactory.createIdentifier(name);
+                plainId._skipTransformation = true;
+                arg.object = ASTFactory.createGetCall(plainId, 0);
+            }
             // Only transform if the variable has been renamed (i.e., it's a user-defined variable)
             // Context-bound variables that are NOT renamed (like 'display', 'ta', 'input') should NOT be transformed
-            if (isRenamed && !scopeManager.isLoopVariable(name)) {
+            else if (isRenamed && !scopeManager.isLoopVariable(name)) {
                 // Transform object to $.get($.let.varName, 0) or $$.get($$.let.varName, 0) for function scope
                 const contextVarRef = createScopedVariableReference(name, scopeManager);
                 const getCall = ASTFactory.createGetCall(contextVarRef, 0);
                 arg.object = getCall;
-            }
-            // Function parameters (local series vars) need $.get(w, 0).field unwrapping
-            else if (scopeManager.isLocalSeriesVar(name)) {
-                const plainId = ASTFactory.createIdentifier(name);
-                plainId._skipTransformation = true;
-                arg.object = ASTFactory.createGetCall(plainId, 0);
             }
         } else if (arg.object.type === 'MemberExpression' && arg.object.computed) {
             // `(bar[n]).high`: the receiver is a history reference, lowered in place to
@@ -2305,8 +2308,10 @@ function transformCallExpressionInner(node: any, scopeManager: ScopeManager, nam
             isUserFunction &&
             isUserMethod &&
             // A method may share its name with a namespace (`method label(string dir, …)`), but only
-            // a positive receiver-type match can tell `'bull'.label(…)` from a built-in call.
-            (!scopeManager.isContextBound(methodName) || receiverTypeMatches) &&
+            // a positive receiver-type match can tell `'bull'.label(…)` from a built-in call —
+            // except for enum/constant-only namespaces (`extend`, `size`, ...) which cannot be
+            // called as built-ins.
+            (!scopeManager.isContextBound(methodName) || NON_CALLABLE_NAMESPACES.has(methodName) || receiverTypeMatches) &&
             (receiverTypeMatches || isReceiverUdtInstance || dispatchOnUnknownReceiver || dispatchAtRuntime)
         ) {
             // It's a user variable/function.
