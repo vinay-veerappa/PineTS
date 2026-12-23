@@ -163,6 +163,10 @@ export function validate(entry: KeyedSchemaEntry, value: unknown, label: string)
             if (dot > 0 && dot < resolved.length - 1) {
                 const bare = resolved.slice(dot + 1);
                 matched = entry.options.find((opt) => optionEquals(opt, bare));
+                // alert.freq_once_per_bar_close -> "once_per_bar_close" (matches Core.ts ALERT_FREQ).
+                if (matched === undefined && resolved.startsWith('alert.freq_')) {
+                    matched = entry.options.find((opt) => optionEquals(opt, resolved.slice('alert.freq_'.length)));
+                }
             }
         }
         if (matched !== undefined) {

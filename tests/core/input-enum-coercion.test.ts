@@ -21,6 +21,19 @@ plot(st == line.style_dashed and sz == size.small ? 1 : 0, "matched")
         expect(pts[pts.length - 1].value).toBe(1);
     });
 
+    it('accepts alert.freq_* qualified option overrides when evaluated options are bare (once_per_bar / once_per_bar_close)', async () => {
+        const src = `//@version=6
+indicator("Alert Freq Override Test", overlay=true)
+am = input.string(alert.freq_once_per_bar_close, "Alerts Mode", options=[alert.freq_once_per_bar, alert.freq_once_per_bar_close])
+plot(am == alert.freq_once_per_bar_close ? 1 : 0, "matched")
+`;
+        const ind = new Indicator(src, { am: 'alert.freq_once_per_bar_close' });
+        const pt = new PineTS(Provider.Mock, 'BTCUSDC', 'D', null, sDate, eDate);
+        const res = await pt.run(ind);
+        const pts = res.plots.matched.data;
+        expect(pts[pts.length - 1].value).toBe(1);
+    });
+
     it('still rejects genuinely invalid option values', async () => {
         const src = `//@version=6
 indicator("Enum Reject Test", overlay=true)
