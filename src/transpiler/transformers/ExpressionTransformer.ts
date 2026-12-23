@@ -2549,13 +2549,15 @@ function transformCallExpressionInner(node: any, scopeManager: ScopeManager, nam
         //   (@silentInSecondary). Keyed on the receiver call being optional already, so the
         //   leaf-only rule above still holds: this never wraps the intermediate call itself.
         const isGetCallResult = calleeObj?.type === 'CallExpression' && calleeObj.optional === true && hasGetCallInChain(calleeObj);
-        // Getters and setters of a drawing that is na (an unset UDT field, `box b = na`) return na
+        // Getters and setters of a drawing that is na (an unset UDT field, `box b = na`,
+        // or a local var holding na from `array.get` / `for x in arr`) return na
         // ("" for get_text) and do nothing on TradingView: the receiver goes through
         // `$.drawingOrNa`, which stands in for an na drawing.
+        const isPlainVarReceiver = calleeObj?.type === 'Identifier' && !scopeManager.isContextBound(calleeObj.name);
         const isDrawingAccessor =
             !node.callee.computed &&
             /^(get|set)_\w+$/.test(node.callee.property?.name ?? '') &&
-            (isDirect || isChained || isGetCallResult || isFieldReceiver);
+            (isDirect || isChained || isGetCallResult || isFieldReceiver || isPlainVarReceiver);
         if (isDrawingAccessor) {
             node.callee.object = {
                 type: 'CallExpression',
