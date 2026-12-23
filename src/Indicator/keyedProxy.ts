@@ -165,7 +165,8 @@ export function validate(entry: KeyedSchemaEntry, value: unknown, label: string)
                 matched = entry.options.find((opt) => optionEquals(opt, bare));
                 // alert.freq_once_per_bar_close -> "once_per_bar_close" (matches Core.ts ALERT_FREQ).
                 if (matched === undefined && resolved.startsWith('alert.freq_')) {
-                    matched = entry.options.find((opt) => optionEquals(opt, resolved.slice('alert.freq_'.length)));
+                    const alertBare = resolved.slice('alert.freq_'.length);
+                    matched = entry.options.find((opt) => optionEquals(opt, alertBare));
                 }
             }
         }
