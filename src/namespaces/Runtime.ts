@@ -19,7 +19,11 @@ export class Runtime {
         return Series.valueAt(source, index);
     }
 
-    error(message: any): never {
+    error(message: any): void {
+        // Chart-level validation guards (`if not timeframe.isintraday: runtime.error(...)`)
+        // must not abort secondary `request.security()` / `request.security_lower_tf()`
+        // contexts, mirroring TradingView (and matching Log.ts / alertEvents.ts / silentInSecondary.ts).
+        if (this.context.isSecondaryContext) return;
         const msg = Series.valueOf(message);
         throw new PineRuntimeError(typeof msg === 'string' ? msg : String(msg ?? ''), 'runtime.error');
     }

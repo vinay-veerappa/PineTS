@@ -104,4 +104,23 @@ plot(items.get(0).endX, "out")
         const res = await pine.run(script);
         expect(res.plots['out'].data.map((d: any) => d.value)).toEqual([5, 6, 7]);
     });
+
+    it('does not hijack UDT constructor Type.new() with a user method named new', async () => {
+        const script = `//@version=6
+indicator("udt-new-no-hijack")
+type BarRec
+    float c = 0.0
+method new(BarRec[] arr) =>
+    BarRec rec = BarRec.new()
+    rec.c := close
+    arr.push(rec)
+    rec
+var list = array.new<BarRec>()
+list.new()
+plot(list.last().c, "out")
+`;
+        const pine = new PineTS(makeProvider(3), 'TEST', '1', 3);
+        const res = await pine.run(script);
+        expect(res.plots['out'].data.map((d: any) => d.value)).toEqual([101, 102, 103]);
+    });
 });
