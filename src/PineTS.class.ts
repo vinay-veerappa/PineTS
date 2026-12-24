@@ -103,6 +103,7 @@ export class PineTS {
     private _maxLoops: number = 500000;
     private _maxFunctionCalls: number = 500000;
     private _maxBars: number = 100_000;
+    private _maxWorkUnits: number = 50_000_000;
     private _maxMemoryBytes: number = 64 * 1024 * 1024;
     private _maxProviderRawBars: number = 100_000;
     private _maxProviderCalls: number = 200;
@@ -201,6 +202,7 @@ export class PineTS {
         this._providerLoadBudget = new ExecutionBudget(this._maxLoops, {
             maxFunctionCalls: this._maxFunctionCalls,
             maxBars: this._maxBars,
+            maxWorkUnits: this._maxWorkUnits,
             maxMemoryBytes: this._maxMemoryBytes,
             maxProviderRawBars: this._maxProviderRawBars,
             maxProviderCalls: this._maxProviderCalls,
@@ -367,6 +369,7 @@ export class PineTS {
             maxLoops?: number;
             maxFunctionCalls?: number;
             maxBars?: number;
+            maxWorkUnits?: number;
             maxMemoryBytes?: number;
             maxProviderRawBars?: number;
             maxProviderCalls?: number;
@@ -378,6 +381,7 @@ export class PineTS {
         if (options.maxLoops !== undefined) this._maxLoops = options.maxLoops;
         if (options.maxFunctionCalls !== undefined) this._maxFunctionCalls = options.maxFunctionCalls;
         if (options.maxBars !== undefined) this._maxBars = options.maxBars;
+        if (options.maxWorkUnits !== undefined) this._maxWorkUnits = options.maxWorkUnits;
         if (options.maxMemoryBytes !== undefined) this._maxMemoryBytes = options.maxMemoryBytes;
         if (options.maxProviderRawBars !== undefined) this._maxProviderRawBars = options.maxProviderRawBars;
         if (options.maxProviderCalls !== undefined) this._maxProviderCalls = options.maxProviderCalls;
@@ -389,6 +393,7 @@ export class PineTS {
         this._providerLoadBudget = options.executionBudget ?? new ExecutionBudget(this._maxLoops, {
             maxFunctionCalls: this._maxFunctionCalls,
             maxBars: this._maxBars,
+            maxWorkUnits: this._maxWorkUnits,
             maxMemoryBytes: this._maxMemoryBytes,
             maxProviderRawBars: this._maxProviderRawBars,
             maxProviderCalls: this._maxProviderCalls,
